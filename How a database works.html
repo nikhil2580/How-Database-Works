@@ -1,0 +1,2533 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How a database works</title>
+<meta name="claude:search" content="Interactive guide to database internals for senior backend interviews, following one PostgreSQL query from the app to disk and back. Simulators cover prepared statements, planner statistics, joins, B-tree and composite indexes, pagination, MVCC, isolation anomalies, lost updates, deadlocks, WAL and crash recovery, replication, the buffer pool, LSM trees, row serialisation, sharding, connection pools and N+1 queries. Plans, statistics and bytes were captured from a real PostgreSQL 19 database.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@500;700&family=Red+Hat+Mono:wght@400;500&family=Red+Hat+Text:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#eef1f6, #070f26);
+  --panel: light-dark(#ffffff, #0d1733);
+  --inset: light-dark(#f3f5f9, #14204a);
+  --ink: light-dark(#121a32, #e7ebf5);
+  --ink2: light-dark(#4a5470, #a9b3cc);
+  --line: light-dark(#d5dbe7, #2a3863);
+  --band: #0b1f4b;
+  --mag: light-dark(#c8105a, #ff6aa2);
+  --magbg: light-dark(#fde8f0, #3b1029);
+  --btn: light-dark(#0b1f4b, #dfe6f6);
+  --btnink: light-dark(#ffffff, #0b1f4b);
+  --focus: light-dark(#1d5bd6, #8fb3ff);
+  --ok: light-dark(#0b7a3b, #5ad38c);
+  --okbg: light-dark(#e3f5ea, #0f2f22);
+  --bad: light-dark(#b3261e, #ff8f87);
+  --badbg: light-dark(#fdeceb, #3a1517);
+  --wait: light-dark(#8a5300, #f3bd5c);
+  --waitbg: light-dark(#fdf3df, #33270f);
+  --net: light-dark(#b45309, #f2a65a);
+  --fe: light-dark(#c2410c, #fb8b5b);
+  --exec: light-dark(#7c3aed, #b79cff);
+  --txn: light-dark(#0e7490, #4cc9e0);
+  --shard: light-dark(#15803d, #5fd38a);
+  --stor: light-dark(#be185d, #f27bb0);
+  --os: light-dark(#a16207, #e5bb52);
+  --s1: light-dark(#257de0, #338ced);
+  --s2: light-dark(#f47230, #e76624);
+  --s3: light-dark(#00b894, #00a888);
+  --s4: light-dark(#f2a600, #d28e05);
+  --s5: light-dark(#ee7fac, #e24d8b);
+  --grid: light-dark(#e4e8f0, #1f2b52);
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 17px/1.55 "Red Hat Text", system-ui, sans-serif;
+}
+h1, h2, h3 { font-family: "Red Hat Display", system-ui, sans-serif; font-weight: 700; text-wrap: balance; }
+h1 { font-size: clamp(36px, 9vw, 52px); line-height: 1.05; margin: 0 0 14px; letter-spacing: -0.015em; }
+h2 { font-size: clamp(26px, 6.4vw, 34px); line-height: 1.15; margin: 0 0 10px; letter-spacing: -0.01em; }
+h3 { font-size: 19px; line-height: 1.3; margin: 0 0 6px; }
+p { margin: 0 0 12px; }
+a { color: var(--focus); }
+code, pre, .mono { font-family: "Red Hat Mono", ui-monospace, monospace; }
+code { font-size: 0.9em; background: var(--inset); padding: 1px 5px; border-radius: 5px; }
+pre { font-size: 14px; line-height: 1.5; background: var(--inset); padding: 12px 14px; border-radius: 10px; overflow-x: auto; margin: 0 0 12px; white-space: pre; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+.wrap { max-width: 800px; margin: 0 auto; padding: 0 16px; }
+.band { background: var(--band); color: #fff; padding: 44px 0 34px; }
+.band p { color: #d6def0; font-size: 18px; max-width: 640px; margin: 0; }
+.band .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.band .chips span { font-size: 14px; border: 1px solid #3a5089; border-radius: 999px; padding: 4px 12px; color: #e7ecf8; }
+
+.toc { background: var(--panel); border-bottom: 1px solid var(--line); }
+.toc .scroll { display: flex; gap: 2px; overflow-x: auto; white-space: nowrap; padding: 4px 10px; scrollbar-width: none; max-width: 1100px; margin: 0 auto; }
+.toc .scroll::-webkit-scrollbar { display: none; }
+.toc a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 11px; border-radius: 8px; color: var(--ink2); text-decoration: none; font-size: 15px; font-weight: 500; }
+.toc a:hover { color: var(--ink); background: var(--inset); }
+@media (min-width: 900px) { .toc { position: sticky; top: 0; z-index: 20; } }
+
+section { padding: 44px 0 6px; scroll-margin-top: 60px; }
+section > p, .lead { max-width: 700px; }
+.where { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink2); margin: 0 0 8px; }
+.where i { width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--ink2)); flex: none; }
+
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 16px 0; min-width: 0; }
+.panel > h3:first-child { margin-top: 2px; }
+.sub { font-size: 15px; color: var(--ink2); margin: 0 0 10px; }
+.say { background: var(--inset); border-radius: 12px; padding: 12px 14px; margin: 14px 0 4px; font-size: 16px; }
+.say b { display: block; font-family: "Red Hat Display", sans-serif; font-size: 15px; margin-bottom: 2px; }
+.say ul { margin: 6px 0 0; padding-left: 20px; }
+.say li { margin: 3px 0; }
+
+button {
+  font: 500 15px/1.2 "Red Hat Text", system-ui, sans-serif;
+  min-height: 44px; padding: 0 14px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--inset); color: var(--ink);
+  cursor: pointer; touch-action: manipulation;
+}
+button:hover:not(:disabled) { border-color: var(--ink2); }
+button.pri, button[aria-pressed="true"] { background: var(--btn); color: var(--btnink); border-color: transparent; }
+button:disabled { opacity: 0.42; cursor: default; }
+button.small { min-height: 36px; padding: 0 10px; font-size: 14px; }
+input[type="text"], input[type="number"], input[type="datetime-local"] {
+  font: 400 16px "Red Hat Text", system-ui, sans-serif; color: var(--ink); background: var(--panel);
+  border: 1px solid var(--line); border-radius: 10px; min-height: 44px; padding: 0 12px; min-width: 0; width: 100%;
+}
+input[type="range"] { width: 100%; min-height: 32px; accent-color: var(--btn); }
+label { font-size: 15px; color: var(--ink2); }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.row > * { min-width: 0; }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.ctl { margin-top: 12px; }
+.pos { font-size: 14px; color: var(--ink2); margin-left: 4px; }
+.out { font-size: 15px; min-height: 1.5em; margin: 8px 0 0; }
+.muted { color: var(--ink2); }
+.num { font-variant-numeric: tabular-nums; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.grid2 > * { min-width: 0; }
+@media (max-width: 560px) { .grid2.stack { grid-template-columns: 1fr; } }
+.field { display: grid; gap: 4px; }
+.scrollx { overflow-x: auto; }
+table { border-collapse: collapse; font-size: 14px; width: 100%; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 700; }
+details { margin: 8px 0; }
+summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; font-weight: 500; }
+
+/* status chips */
+.chip { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 500; padding: 2px 8px; border-radius: 999px; background: var(--inset); color: var(--ink); white-space: nowrap; }
+.chip.ok { background: var(--okbg); color: var(--ok); }
+.chip.bad { background: var(--badbg); color: var(--bad); }
+.chip.wait { background: var(--waitbg); color: var(--wait); }
+.chip.hot { background: var(--magbg); color: var(--mag); }
+
+/* journey */
+.arch { display: grid; gap: 6px; }
+.arch .lay { display: grid; gap: 4px; }
+.arch .lab { font-size: 13px; color: var(--ink2); }
+.arch .boxes { display: flex; gap: 6px; }
+.bx { flex: 1 1 0; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 7px 4px; font-size: 13px; line-height: 1.25; text-align: center; color: var(--ink2); background: var(--panel); transition: background .25s, color .25s, border-color .25s; }
+.bx.seen { border-color: var(--c); color: var(--ink); }
+.bx.on { background: var(--c); border-color: var(--c); color: #fff; font-weight: 700; }
+:root[data-theme="dark"] .bx.on { color: #0b1630; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .bx.on { color: #0b1630; } }
+.stepcard { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; min-height: 230px; }
+.stepcard pre { font-size: 13.5px; }
+.stepcard .go { font-size: 15px; }
+.split { display: grid; gap: 14px; }
+.split > *, .jcol, .nodes2 > *, .form5 > *, .shards > * { min-width: 0; }
+@media (min-width: 760px) { .split { grid-template-columns: 300px 1fr; align-items: start; } .stepcard { margin-top: 0; border-top: 0; padding-top: 0; } }
+
+/* tokens */
+.toks { display: flex; flex-wrap: wrap; gap: 4px; font-family: "Red Hat Mono", monospace; font-size: 14px; }
+.tk { padding: 3px 6px; border-radius: 6px; background: var(--inset); border: 1px solid transparent; white-space: pre; }
+.tk.kw { color: var(--s1); font-weight: 500; }
+.tk.str { color: var(--ok); }
+.tk.num { color: var(--fe); }
+.tk.par { color: var(--exec); font-weight: 500; }
+.tk.inj { border-color: var(--bad); background: var(--badbg); color: var(--bad); }
+.tk.err { border-color: var(--bad); color: var(--bad); }
+.tk.cm { color: var(--ink2); font-style: italic; }
+
+/* bars */
+.bars { display: grid; gap: 3px; }
+.bar { display: grid; grid-template-columns: 92px 1fr 64px; align-items: center; gap: 8px; font-size: 13px; }
+.bar .t { height: 14px; border-radius: 0 4px 4px 0; background: var(--s1); min-width: 2px; }
+.bar.sel .t { background: var(--mag); }
+.bar.sel { font-weight: 700; }
+.bar .v { text-align: right; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.bar.ghost .t { background: transparent; border: 2px dashed var(--mag); height: 14px; }
+
+/* chart */
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; overflow: visible; }
+.chart text { fill: currentColor; font: 400 12.5px "Red Hat Text", sans-serif; }
+.chart .ax { stroke: var(--line); }
+.chart .gl { stroke: var(--grid); }
+.chart .l1 { stroke: var(--s1); fill: none; stroke-width: 2; }
+.chart .l2 { stroke: var(--s2); fill: none; stroke-width: 2; }
+.chart .mk { stroke: var(--mag); stroke-dasharray: 4 3; stroke-width: 1.5; }
+.chart .cross { stroke: var(--ink2); stroke-width: 1; }
+.tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font-size: 13px; box-shadow: 0 4px 14px rgb(0 0 0 / 0.12); white-space: nowrap; display: none; z-index: 3; }
+.tip .k { display: inline-block; width: 12px; height: 2px; vertical-align: middle; margin-right: 6px; }
+
+/* plan tree */
+.plan { display: grid; gap: 2px; font-size: 14px; }
+.plan .n { display: block; padding: 5px 0; border-bottom: 1px dashed var(--line); }
+.plan .nm { min-width: 0; overflow-wrap: anywhere; }
+.plan .er { color: var(--ink2); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.chartkey { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 14px; margin: 4px 0 2px; }
+.chartkey span { display: inline-flex; align-items: center; gap: 6px; }
+.chartkey i { width: 18px; height: 2px; display: inline-block; }
+
+/* joins */
+.jcols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.jcol h4 { margin: 0 0 6px; font-size: 14px; color: var(--ink2); font-weight: 500; }
+.jr { font-size: 14px; padding: 4px 8px; border-radius: 7px; border: 1px solid var(--line); margin-bottom: 4px; background: var(--panel); font-variant-numeric: tabular-nums; transition: background .15s; }
+.jr.cur { background: var(--inset); border-color: var(--ink2); font-weight: 700; }
+.jr.hit { background: var(--magbg); border-color: var(--mag); color: var(--mag); font-weight: 700; }
+.jr.done { opacity: .55; }
+.buckets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
+.bk { border: 1px solid var(--line); border-radius: 7px; padding: 4px; font-size: 13px; min-height: 52px; }
+.bk.cur { border-color: var(--mag); }
+.bk b { display: block; color: var(--ink2); font-weight: 500; }
+.outrows { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; min-height: 28px; }
+.meter { font-size: 15px; margin-top: 6px; }
+
+/* btree */
+.tree svg { display: block; }
+.tree text { fill: currentColor; font: 500 13px "Red Hat Mono", monospace; }
+.tree .node { fill: var(--panel); stroke: var(--line); }
+.tree .node.path { stroke: var(--mag); stroke-width: 2; }
+.tree .node.leaf { fill: var(--inset); }
+.tree .edge { stroke: var(--line); }
+.tree .edge.path { stroke: var(--mag); stroke-width: 2; }
+.tree .hitk { fill: var(--mag); font-weight: 700; }
+.levels { display: grid; gap: 4px; margin-top: 10px; }
+.lv { display: grid; grid-template-columns: 70px 1fr; gap: 8px; align-items: center; font-size: 14px; }
+.lv .t { height: 16px; background: var(--s1); border-radius: 0 4px 4px 0; min-width: 3px; }
+.big { font: 700 26px/1.1 "Red Hat Display", sans-serif; }
+
+/* composite index */
+.ixlist { display: grid; gap: 3px; font-size: 14px; }
+.ix { display: grid; grid-template-columns: 22px 1fr; align-items: center; gap: 6px; }
+.ix .e { border: 1px solid var(--line); border-radius: 7px; padding: 3px 8px; display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; background: var(--panel); }
+.ix.read .e { border-color: var(--ink2); background: var(--inset); }
+.ix.match .e { border-color: var(--mag); background: var(--magbg); color: var(--mag); font-weight: 700; }
+.ix .br { height: 100%; border-left: 3px solid transparent; }
+.ix.inrange .br { border-left-color: var(--ink2); }
+.ix .e span:last-child { color: var(--ink2); font-weight: 400; }
+.ix.match .e span:last-child { color: var(--mag); }
+
+/* volcano */
+.vol { display: grid; gap: 6px; }
+.vn { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 14px; display: grid; grid-template-columns: 1fr auto; gap: 8px; background: var(--panel); }
+.vn.act { border-color: var(--exec); background: var(--inset); }
+.vn b { font-family: "Red Hat Display", sans-serif; }
+.vn .st { color: var(--ink2); text-align: right; }
+.flow { text-align: center; font-size: 13px; color: var(--ink2); min-height: 18px; }
+.rowsread { display: flex; gap: 3px; margin-top: 8px; }
+.rowsread span { flex: 1; height: 10px; border-radius: 3px; background: var(--inset); border: 1px solid var(--line); }
+.rowsread span.r { background: var(--s1); border-color: var(--s1); }
+
+/* mvcc */
+.sess { border: 1px solid var(--line); border-radius: 12px; padding: 10px; }
+.sess h3 { font-size: 17px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.sess .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.sess .msg { font-size: 14px; min-height: 42px; margin-top: 8px; }
+.vers { width: 100%; font-size: 14px; }
+.vers td, .vers th { padding: 6px; }
+.vers tr.dead td { color: var(--ink2); text-decoration: line-through; }
+.vers tr.dead td:last-child { text-decoration: none; }
+.log { font-size: 14px; color: var(--ink2); margin: 8px 0 0; padding-left: 18px; }
+.log li { margin: 2px 0; }
+
+/* isolation */
+.alist { display: grid; gap: 6px; }
+.an { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--panel); text-align: left; display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; align-items: center; width: 100%; min-height: 48px; }
+.an[aria-pressed="true"] { background: var(--inset); color: var(--ink); border-color: var(--ink2); }
+.an .nt { grid-column: 1 / -1; font-size: 14px; color: var(--ink2); font-weight: 400; }
+.tl { display: grid; gap: 4px; margin-top: 10px; font-size: 14px; }
+.tl .s { display: grid; grid-template-columns: 34px 1fr; gap: 8px; align-items: start; }
+.tl .who { font-weight: 700; font-family: "Red Hat Display", sans-serif; }
+.tl .who.t1 { color: var(--s1); }
+.tl .who.t2 { color: var(--fe); }
+.tl .s.cur { background: var(--inset); border-radius: 6px; }
+.tl .s.end { color: var(--mag); font-weight: 700; }
+
+/* wal */
+.zone { border: 1px dashed var(--line); border-radius: 12px; padding: 10px; }
+.zone + .zone { margin-top: 10px; }
+.zone h4 { margin: 0 0 6px; font-size: 14px; color: var(--ink2); font-weight: 500; }
+.zone.lost { opacity: .45; }
+.recs { display: flex; flex-wrap: wrap; gap: 4px; min-height: 30px; }
+.rec { font-size: 12.5px; padding: 3px 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); white-space: nowrap; }
+.rec.upd { border-color: var(--stor); }
+.rec.cmt { border-color: var(--ok); color: var(--ok); }
+.rec.ckp { border-color: var(--txn); color: var(--txn); }
+.rec.cur { background: var(--magbg); border-color: var(--mag); color: var(--mag); }
+.pg { font-size: 14px; margin-top: 6px; }
+.pg .v { display: inline-block; font-size: 13px; padding: 2px 7px; border-radius: 6px; margin: 2px 4px 0 0; background: var(--inset); }
+.pg .v.unc { outline: 1px dashed var(--wait); }
+.pg .v.ab { text-decoration: line-through; color: var(--ink2); }
+.vis { font-size: 16px; margin-top: 10px; }
+
+/* replication */
+.nodes2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dbn { border: 1px solid var(--line); border-radius: 12px; padding: 10px; font-size: 14px; }
+.dbn.down { opacity: .45; }
+.dbn .big { font-size: 22px; }
+.pipe { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; min-height: 34px; margin: 8px 0; font-size: 13px; color: var(--ink2); }
+
+/* buffer */
+.clock svg { display: block; margin: 0 auto; max-width: 340px; width: 100%; }
+.clock text { fill: currentColor; font: 500 13px "Red Hat Text", sans-serif; }
+.clock .fr { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+.clock .fr.hot { stroke: var(--mag); stroke-width: 2.5; }
+.clock .fr.ring { fill: var(--inset); }
+.clock .dot { fill: var(--s1); }
+.clock .dot0 { fill: none; stroke: var(--line); }
+.clock .hand { stroke: var(--ink); stroke-width: 2; }
+.stats { display: flex; flex-wrap: wrap; gap: 14px; font-size: 15px; margin-top: 6px; }
+.stats b { font-family: "Red Hat Display", sans-serif; font-size: 20px; display: block; }
+.switch { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-size: 15px; color: var(--ink); }
+.switch input { width: 22px; height: 22px; accent-color: var(--btn); }
+
+/* lsm */
+.lsm { display: grid; gap: 8px; }
+.lvl { border: 1px solid var(--line); border-radius: 10px; padding: 8px; }
+.lvl h4 { margin: 0 0 6px; font-size: 14px; color: var(--ink2); font-weight: 500; display: flex; justify-content: space-between; }
+.sst { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 4px; border-radius: 8px; margin-bottom: 4px; border: 1px solid transparent; }
+.sst.chk { border-color: var(--ink2); background: var(--inset); }
+.sst.skip { opacity: .5; }
+.sst.found { border-color: var(--mag); }
+.k { font: 500 13px "Red Hat Mono", monospace; padding: 2px 6px; border-radius: 5px; background: var(--inset); border: 1px solid var(--line); }
+.k.hit { background: var(--magbg); border-color: var(--mag); color: var(--mag); }
+.bloom { display: inline-flex; gap: 1px; margin-left: auto; }
+.bloom i { width: 5px; height: 12px; background: var(--line); border-radius: 1px; }
+.bloom i.b { background: var(--ink2); }
+.bloom i.q { background: var(--mag); }
+
+/* bytes */
+.form5 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.form5 .wide { grid-column: 1 / -1; }
+@media (max-width: 520px) { .form5 { grid-template-columns: 1fr; } }
+.hexv { display: flex; flex-wrap: wrap; gap: 6px 4px; margin-top: 12px; }
+.hg { display: inline-flex; flex-direction: column; border-radius: 7px; padding: 4px 6px 3px; background: color-mix(in srgb, var(--gc, var(--ink2)) 14%, var(--panel)); border: 1px solid color-mix(in srgb, var(--gc, var(--ink2)) 45%, var(--panel)); cursor: pointer; text-align: left; min-height: 44px; font: inherit; color: var(--ink); }
+.hg .hx { font: 500 13.5px "Red Hat Mono", monospace; white-space: normal; word-break: break-all; }
+.hg .lb { font-size: 13px; color: var(--ink2); }
+.hg.sel { outline: 2px solid var(--mag); }
+.hg.pad { --gc: var(--ink2); background: repeating-linear-gradient(135deg, var(--inset) 0 4px, var(--panel) 4px 8px); }
+.explain { font-size: 15px; margin-top: 10px; min-height: 46px; }
+
+/* sharding */
+.kgrid { display: grid; grid-template-columns: repeat(20, 1fr); gap: 2px; max-width: 420px; }
+.kgrid i { aspect-ratio: 1; border-radius: 3px; background: var(--c); }
+.kgrid i.mv { outline: 2px solid var(--ink); outline-offset: -2px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 14px; margin: 8px 0; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 12px; height: 12px; border-radius: 3px; background: var(--c); display: inline-block; }
+.legend i.mvk { background: transparent; outline: 2px solid var(--ink); outline-offset: -2px; }
+
+/* questions */
+.qa details { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 0 14px; margin: 8px 0; }
+.qa summary { font-family: "Red Hat Display", sans-serif; font-weight: 700; font-size: 17px; padding: 8px 0; }
+.qa details[open] { padding-bottom: 12px; }
+.qa p { font-size: 16px; margin: 0 0 8px; }
+
+footer { padding: 30px 0 60px; color: var(--ink2); font-size: 14px; }
+
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+
+/* additions */
+.panel h4 { font: 700 15px/1.3 "Red Hat Display", sans-serif; margin: 0 0 6px; }
+.qlist { display: grid; gap: 6px; margin-bottom: 4px; }
+.qbtn { display: block; width: 100%; text-align: left; padding: 8px 12px; font: 500 14px/1.4 "Red Hat Mono", monospace; white-space: normal; overflow-wrap: anywhere; }
+.tl .s.end.ok { color: var(--ok); }
+.tl h4 { margin-bottom: 4px; }
+.dl { display: block; width: 100%; height: auto; }
+.dl text { fill: currentColor; font: 500 14px "Red Hat Text", sans-serif; }
+.dl .rowbox { fill: var(--inset); stroke: var(--line); }
+.dl .tx { fill: var(--panel); stroke: var(--ink2); stroke-width: 2; }
+.dl .tx.dead { stroke-dasharray: 4 3; opacity: .55; }
+.dl .hold { stroke: var(--ink); stroke-width: 2.5; }
+.dl .waitl { stroke: var(--ink2); stroke-width: 2; stroke-dasharray: 6 4; }
+.dl .waitl.cyc { stroke: var(--mag); }
+.dl .ah { fill: var(--ink2); }
+.dl .ahm { fill: var(--mag); }
+.dl .cyct { fill: var(--mag); font-weight: 700; }
+.shards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
+.shd { border: 1px solid var(--line); border-radius: 10px; padding: 8px 4px; text-align: center; font-size: 14px; }
+.shd.on { border-color: var(--shard); background: color-mix(in srgb, var(--shard) 16%, var(--panel)); font-weight: 700; }
+.kgrid { margin-top: 10px; }
+.kgrid i { background: light-dark(#b9c2d4, #3b4b7a); }
+.kgrid i.mv { background: var(--mag); outline: none; }
+.legend i.st { background: light-dark(#b9c2d4, #3b4b7a); }
+.legend i.mvk { background: var(--mag); outline: none; }
+.bars2 { display: grid; gap: 10px; margin: 12px 0 4px; }
+.bar2 { display: grid; gap: 4px; font-size: 14px; }
+.bar2 .hd { display: flex; justify-content: space-between; gap: 10px; }
+.bar2 .hd span { min-width: 0; }
+.bar2 .hd b { white-space: nowrap; }
+.bar2 .t { display: block; height: 14px; border-radius: 0 4px 4px 0; }
+.field + .field { margin-top: 8px; }
+
+</style>
+</head>
+<body>
+<header class="band">
+  <div class="wrap">
+    <h1>How a database works</h1>
+    <p>Follow one query through PostgreSQL, then play with each mechanism that senior backend interviews ask about. Plans, statistics and bytes come from a real PostgreSQL 19 database; the simulators follow the same rules.</p>
+    <div class="chips"><span>100,000 customers</span><span>1,000,000 orders</span><span>PostgreSQL 19</span></div>
+  </div>
+</header>
+<nav class="toc" aria-label="Sections">
+  <div class="scroll">
+    <a href="#journey">Journey</a><a href="#prepared">Prepared statements</a><a href="#planner">Planner</a><a href="#joins">Joins</a><a href="#btree">B-tree</a><a href="#composite">Composite index</a><a href="#limit">Limit and paging</a><a href="#mvcc">MVCC</a><a href="#isolation">Isolation</a><a href="#lostupdate">Lost update</a><a href="#deadlock">Deadlock</a><a href="#wal">WAL</a><a href="#replication">Replication</a><a href="#buffers">Buffer pool</a><a href="#lsm">LSM</a><a href="#bytes">Serialisation</a><a href="#sharding">Sharding</a><a href="#app">Pools and N+1</a><a href="#questions">Questions</a>
+  </div>
+</nav>
+<main class="wrap">
+
+<section id="journey">
+  <div class="where" style="--c:var(--ink2)"><i></i>The whole system</div>
+  <h2>One query, start to finish</h2>
+  <p>The running example asks for Pune's five biggest spenders of 2026. Step through it to see which component does what, and what the data looks like at each point.</p>
+  <pre>SELECT c.name, SUM(o.total) AS spent
+FROM   customers c
+JOIN   orders o ON o.customer_id = c.id
+WHERE  c.city = 'Pune' AND o.created_at >= '2026-01-01'
+GROUP  BY c.name
+ORDER  BY spent DESC
+LIMIT  5;</pre>
+  <div class="panel" id="journey-w"></div>
+</section>
+
+<section id="prepared">
+  <div class="where" style="--c:var(--fe)"><i></i>Network layer, tokeniser, parser</div>
+  <h2>Send SQL as a template, never as glued text</h2>
+  <p>The tokeniser decides what is a keyword and what is a value. If user input is pasted into the SQL text, a quote inside it ends the string early and the rest of the input becomes SQL.</p>
+  <div class="panel" id="inj-w"></div>
+  <p>A prepared statement sends the query shape first (Parse) and the values separately (Bind), so values never reach the tokeniser. The server can also reuse the plan, and that is where a quieter problem hides.</p>
+  <div class="panel" id="pc-w"></div>
+  <div class="say"><b>In an interview</b>Parameterised queries prevent injection because values are never parsed as SQL. pgjdbc switches to a named server-side statement after 5 executions (prepareThreshold). Postgres then plans the first 5 runs for their actual values and may switch to one generic plan that ignores the value. On skewed columns, set <code>plan_cache_mode = force_custom_plan</code>.</div>
+</section>
+
+<section id="planner">
+  <div class="where" style="--c:var(--fe)"><i></i>Optimiser</div>
+  <h2>Statistics decide the plan</h2>
+  <p>ANALYZE samples each table and stores the most common values with their frequencies, plus a histogram. The optimiser turns these into row estimates, and the estimates into a plan. Pick a city.</p>
+  <div class="panel" id="planner-w"></div>
+  <div class="say"><b>In an interview</b>To debug a slow query, run <code>EXPLAIN (ANALYZE, BUFFERS)</code> and compare estimated and actual rows node by node. A 10× gap points to stale statistics, correlated columns (<code>CREATE STATISTICS</code>) or a function on a column. Then look at the join choice, missing indexes and sorts spilling to disk.</div>
+</section>
+
+<section id="joins">
+  <div class="where" style="--c:var(--exec)"><i></i>Query executor</div>
+  <h2>Three ways to join two tables</h2>
+  <p>The optimiser chose a nested loop for Pune and a hash join for Mumbai. Watch each algorithm find the matching orders, and count the comparisons.</p>
+  <div class="panel" id="join-w"></div>
+  <div class="say"><b>In an interview</b><ul><li>Nested loop: cost is outer rows × one inner lookup. Best with few outer rows and an index on the inner join key.</li><li>Hash join: one pass over each side, memory for the smaller side. The usual choice for large, unsorted inputs; equality joins only.</li><li>Merge join: both inputs sorted on the key, by an index or a sort, then one pass.</li></ul></div>
+</section>
+
+<section id="btree">
+  <div class="where" style="--c:var(--stor)"><i></i>Index manager</div>
+  <h2>A B-tree finds any row in a few page reads</h2>
+  <p>An index keeps keys sorted inside 8 KB pages. Each page holds hundreds of keys, so even huge tables need only three or four levels. Here each page holds three keys so you can watch pages split.</p>
+  <div class="panel" id="bt-w"></div>
+  <div class="panel" id="bth-w"></div>
+  <div class="say"><b>In an interview</b>A lookup is O(log<sub>F</sub> n) with a fan-out F in the hundreds. The root and inner pages stay cached, so a point query costs about one disk read for the leaf and one for the row. Every extra index slows down writes, so index for the queries you actually run.</div>
+</section>
+
+<section id="composite">
+  <div class="where" style="--c:var(--stor)"><i></i>Index manager</div>
+  <h2>Column order decides which queries an index can serve</h2>
+  <p>A composite index is sorted by its first column, then by the second within each first value. A query uses it well only when the rows it wants form one contiguous slice of that order. Pick an index and a query.</p>
+  <div class="panel" id="cx-w"></div>
+  <div class="say"><b>In an interview</b>Put equality columns first, then the range or ORDER BY column (the leftmost-prefix rule). Add INCLUDE columns to get an index-only scan. An index can't help with a function on the column (index the expression instead), a LIKE that starts with a wildcard, or an implicit type cast.</div>
+</section>
+
+<section id="limit">
+  <div class="where" style="--c:var(--exec)"><i></i>Query executor</div>
+  <h2>LIMIT saves work only when nothing has to see every row</h2>
+  <p>Each plan node pulls rows from the node below it, one at a time. A Sort can't return its first row until it has read all of its input. An index that already returns rows in the wanted order lets LIMIT stop early.</p>
+  <div class="panel" id="vol-w"></div>
+  <div class="panel" id="pg-w"></div>
+  <div class="say"><b>In an interview</b>OFFSET n still reads and discards n rows, so deep pages get slower. Keyset (seek) pagination remembers the last row's <code>(created_at, id)</code> and asks for the next 20 after it. The cost stays the same on every page and rows don't shift when new ones arrive, but you can't jump to page 500.</div>
+</section>
+
+<section id="mvcc">
+  <div class="where" style="--c:var(--txn)"><i></i>Transaction manager, concurrency manager</div>
+  <h2>An UPDATE writes a new row version; readers keep the old one</h2>
+  <p>Every row version records the transaction that created it (xmin) and the one that replaced it (xmax). A snapshot decides which versions a statement sees, so readers never wait for writers. Two sessions share one account; session A has already added 100 without committing.</p>
+  <div class="panel" id="mvcc-w"></div>
+  <div class="say"><b>In an interview</b>Postgres keeps old versions in the table, and VACUUM removes them once no snapshot can see them. A long-running or idle-in-transaction session holds them back and the table bloats. MySQL InnoDB updates rows in place and keeps old versions in the undo log instead.</div>
+</section>
+
+<section id="isolation">
+  <div class="where" style="--c:var(--txn)"><i></i>Transaction manager</div>
+  <h2>Isolation levels are defined by the anomalies they allow</h2>
+  <p>Pick a database and a level, then tap an anomaly to see how it happens.</p>
+  <div class="panel" id="iso-w"></div>
+  <div class="say"><b>In an interview</b>Postgres defaults to Read committed, MySQL InnoDB to Repeatable read. Snapshot isolation (Postgres Repeatable read) still allows write skew. Only Serializable prevents it, and the application must retry transactions that fail with a serialisation error (SQLSTATE 40001).</div>
+</section>
+
+<section id="lostupdate">
+  <div class="where" style="--c:var(--txn)"><i></i>Lock manager</div>
+  <h2>Read-modify-write loses updates unless something stops it</h2>
+  <p>Two requests buy an item at the same moment. Each reads the stock, subtracts one and writes it back. Pick a strategy and play the race.</p>
+  <div class="panel" id="lu-w"></div>
+  <div class="say"><b>In an interview</b><ul><li>Atomic UPDATE when the new value follows from the old: <code>SET stock = stock - 1 WHERE id = ? AND stock &gt; 0</code>, then check the row count.</li><li><code>SELECT … FOR UPDATE</code> when you must read, decide and write in one short transaction.</li><li>A version column (JPA <code>@Version</code>) when conflicts are rare or the user thinks between read and write.</li><li>For job queues, <code>FOR UPDATE SKIP LOCKED</code> lets workers take different rows without waiting.</li></ul></div>
+</section>
+
+<section id="deadlock">
+  <div class="where" style="--c:var(--txn)"><i></i>Lock manager</div>
+  <h2>Waiting is normal; a cycle of waiting is a deadlock</h2>
+  <p>Transfer A moves money from account 1 to account 2 while transfer B moves money from account 2 to account 1. Each locks a row when it updates it and keeps the lock until it commits.</p>
+  <div class="panel" id="dl-w"></div>
+  <div class="say"><b>In an interview</b>Postgres looks for a cycle after <code>deadlock_timeout</code> (1 s) and aborts one transaction with SQLSTATE 40P01; MySQL InnoDB detects deadlocks immediately. Prevent them by locking rows in one consistent order, for example by id, keep transactions short, and retry on deadlock errors.</div>
+</section>
+
+<section id="wal">
+  <div class="where" style="--c:var(--txn)"><i></i>Recovery manager</div>
+  <h2>COMMIT means the log is on disk, not the data</h2>
+  <p>A change updates the page in memory and appends a record to the write-ahead log (WAL). COMMIT waits only for the WAL to reach disk; data pages are written later, at checkpoints. After a crash, the database replays the WAL from the last checkpoint. The first records below reproduce the real WAL positions and sizes.</p>
+  <div class="panel" id="wal-w"></div>
+  <div class="say"><b>In an interview</b>Durability comes from flushing the WAL at commit; group commit shares one flush among many transactions. Checkpoints limit how much WAL recovery must replay, and the first change to a page after a checkpoint logs the whole page to survive torn writes. <code>synchronous_commit = off</code> makes commits faster but can lose the last fraction of a second of them after a crash, without corrupting anything.</div>
+</section>
+
+<section id="replication">
+  <div class="where" style="--c:var(--txn)"><i></i>Recovery manager, across machines</div>
+  <h2>Replicas replay the primary's WAL</h2>
+  <p>A streaming replica receives the primary's WAL and replays it. Whether COMMIT waits for the replica decides what a failover can lose and whether reads from the replica are fresh.</p>
+  <div class="panel" id="rep-w"></div>
+  <div class="say"><b>In an interview</b>Async replication keeps commits fast, but replica reads can be stale and a failover can lose the last commits. Sync replication loses nothing but adds a network round trip to every commit, and a dead replica blocks writes unless you use a quorum (<code>ANY 1 (r1, r2)</code>). For read-your-writes, read from the primary for a short time after a write, or wait until the replica has replayed your commit's LSN.</div>
+</section>
+
+<section id="buffers">
+  <div class="where" style="--c:var(--stor)"><i></i>Buffer manager</div>
+  <h2>The buffer pool keeps hot pages in memory</h2>
+  <p>Every page read goes through shared buffers. When the pool is full, a clock hand sweeps the frames, lowering each page's usage count, and evicts the first page whose count is zero. Pages read often survive. A big table scan would flush them all out, so it gets a small ring of frames of its own.</p>
+  <div class="panel" id="buf-w"></div>
+  <div class="say"><b>In an interview</b>Aim for the working set to fit in memory; the cache hit ratio tells you if it does. Large sequential scans use a small ring of buffers so they don't evict the hot set. Postgres also relies on the OS page cache underneath, which is why <code>shared_buffers</code> is usually about 25% of RAM rather than all of it.</div>
+</section>
+
+<section id="lsm">
+  <div class="where" style="--c:var(--stor)"><i></i>Storage engine</div>
+  <h2>B-trees update in place; LSM trees append and merge later</h2>
+  <p>Write-heavy stores such as RocksDB, Cassandra and ScyllaDB collect writes in a sorted in-memory table, flush it as an immutable sorted file, and merge files in the background. Writes are cheap and sequential; a read may have to check several files, and Bloom filters let it skip most of them.</p>
+  <div class="panel" id="lsm-w"></div>
+  <div class="scrollx"><table>
+    <thead><tr><th></th><th>B-tree (Postgres, InnoDB)</th><th>LSM tree (RocksDB, Cassandra)</th></tr></thead>
+    <tbody>
+      <tr><td>Writes</td><td>Find the page, change it in place; random I/O</td><td>Append to the log and memtable; sequential I/O</td></tr>
+      <tr><td>Reads</td><td>One descent, three or four pages</td><td>Memtable, then files newest to oldest; Bloom filters skip most</td></tr>
+      <tr><td>Hidden cost</td><td>Page splits, half-empty pages</td><td>Compaction rewrites data many times</td></tr>
+      <tr><td>Good for</td><td>Read-heavy OLTP, range scans</td><td>High write rates: events, time series, messages</td></tr>
+    </tbody>
+  </table></div>
+  <div class="say"><b>In an interview</b>Name the trade-off as write, read and space amplification. LSM trees win on ingest; B-trees win on predictable reads.</div>
+</section>
+
+<section id="bytes">
+  <div class="where" style="--c:var(--stor)"><i></i>Storage engine and network layer</div>
+  <h2>Serialisation: the same row on disk and on the wire</h2>
+  <p>On disk the row is stored in the CPU's byte order with alignment padding. Clients get it as text by default, or as big-endian binary when the driver asks. Edit the values, then tap a group of bytes. With the starting values, every byte matches what the real server stored and sent.</p>
+  <div class="panel" id="ser-w"></div>
+  <div class="say"><b>In an interview</b>Text format is simple and portable, but every value is formatted by the server and parsed again by the driver. Binary avoids that for numbers and timestamps. Store money as numeric or DECIMAL and map it to BigDecimal; a double can't represent 0.10 exactly.</div>
+</section>
+
+<section id="sharding">
+  <div class="where" style="--c:var(--shard)"><i></i>Shard manager</div>
+  <h2>Sharding splits rows across machines by a key</h2>
+  <p>Each row goes to the shard chosen by its shard key. A query that includes the key touches one shard; any other query asks every shard and merges the answers. Adding a shard moves keys, and the scheme decides how many.</p>
+  <div class="panel" id="shard-w"></div>
+  <div class="say"><b>In an interview</b><ul><li>Choose a key with many values that spreads load evenly and matches the main access path, such as customer_id or tenant_id.</li><li>Avoid hot keys. With range sharding, avoid ever-increasing keys: every insert lands on the last shard.</li><li>Keep related rows on the same shard so joins and transactions stay local; across shards use two-phase commit sparingly, or sagas between services.</li><li>Partitioning splits a table inside one database (old partitions can be dropped cheaply); sharding splits it across machines.</li></ul></div>
+</section>
+
+<section id="app">
+  <div class="where" style="--c:var(--ink2)"><i></i>Your service</div>
+  <h2>In your service: connections and round trips</h2>
+  <p>Each Postgres connection is a separate server process, so more connections don't mean more throughput. And an ORM can quietly turn one request into hundreds of queries.</p>
+  <div class="panel" id="pool-w"></div>
+  <div class="panel" id="n1-w"></div>
+  <div class="say"><b>In an interview</b>Size pools from the database's capacity, not the request rate: HikariCP's rule of thumb is about cores × 2 + disks connections in total, shared by all instances. Put PgBouncer in front when there are many instances. Find N+1 by counting queries per request, fix it with JOIN FETCH, <code>@EntityGraph</code> or batch fetching, and turn off <code>spring.jpa.open-in-view</code>.</div>
+</section>
+
+<section id="questions" class="qa">
+  <h2>Questions you might be asked</h2>
+  <p>Short answers, each linked to the part of the page that shows it.</p>
+  <div id="qa-list"></div>
+</section>
+
+<footer>
+  Plans, statistics, WAL positions and bytes were captured from PostgreSQL 19.0 (PGlite) loaded with 100,000 customers and 1,000,000 orders. The simulators are simplified models that follow the same rules.
+</footer>
+</main>
+<script>
+{
+const DATA = {"city":{"mcv":["Mumbai","Delhi","Bengaluru","Hyderabad","Chennai","Kolkata","Ahmedabad","Jaipur","Lucknow","Surat","Indore","Nagpur","Pune","Town-0272","Town-2774"],"mcf":[0.1468,0.14056666,0.1198,0.092366666,0.07873333,0.06993333,0.048933335,0.039966665,0.0309,0.018833334,0.0145,0.012733334,0.0039666668,0.00023333334,0.00023333334],"null":0.019433333,"nd":2459,"mcvtot":0.8185001,"n":100000,"ndTrue":2988,"actual":{"Pune":416,"Mumbai":14845,"Town-0123":2}},"sweep":[{"n":5,"nl":246.16,"hash":22429.74,"chosen":"Nested Loop"},{"n":10,"nl":484.02,"hash":22429.89,"chosen":"Nested Loop"},{"n":20,"nl":1007.32,"hash":22430.22,"chosen":"Nested Loop"},{"n":50,"nl":2467.93,"hash":22431.15,"chosen":"Nested Loop"},{"n":100,"nl":4832.27,"hash":22432.74,"chosen":"Nested Loop"},{"n":200,"nl":9125.34,"hash":22436.89,"chosen":"Nested Loop"},{"n":300,"nl":12941.8,"hash":22441.01,"chosen":"Nested Loop"},{"n":400,"nl":16427.01,"hash":22449.16,"chosen":"Nested Loop"},{"n":600,"nl":22122.8,"hash":22457.46,"chosen":"Nested Loop"},{"n":800,"nl":27539.33,"hash":22468.76,"chosen":"Hash Join"},{"n":1000,"nl":31854.2,"hash":22477.06,"chosen":"Hash Join"},{"n":1500,"nl":40397.9,"hash":22505.99,"chosen":"Hash Join"},{"n":2000,"nl":42236.4,"hash":22529.86,"chosen":"Hash Join"},{"n":3000,"nl":43144.81,"hash":22582,"chosen":"Hash Join"},{"n":4000,"nl":43875.84,"hash":22632.78,"chosen":"Hash Join"},{"n":6000,"nl":45293.9,"hash":22729.57,"chosen":"Hash Join"},{"n":8000,"nl":46618.21,"hash":22824.22,"chosen":"Hash Join"},{"n":10000,"nl":48052.65,"hash":22921.73,"chosen":"Hash Join"},{"n":12000,"nl":49472.99,"hash":23022.46,"chosen":"Hash Join"},{"n":15000,"nl":51568.44,"hash":23166.78,"chosen":"Hash Join"},{"n":20000,"nl":55160.76,"hash":23416.13,"chosen":"Hash Join"},{"n":30000,"nl":59098.9,"hash":23909.21,"chosen":"Hash Join"}],"plans":{"Pune":[{"d":0,"n":"Limit","cost":16485.38,"est":5,"act":5.0,"loops":1},{"d":1,"n":"Sort","cost":16485.91,"est":220,"act":5.0,"loops":1},{"d":2,"n":"GroupAggregate","cost":16481.71,"est":220,"act":220.0,"loops":1},{"d":3,"n":"Sort","cost":16472.77,"est":1237,"act":1304.0,"loops":1},{"d":4,"n":"Nested Loop","cost":16406.15,"est":1237,"act":1304.0,"loops":1},{"d":5,"n":"Bitmap Heap Scan on customers c","cost":698.17,"est":397,"act":416.0,"loops":1},{"d":6,"n":"Bitmap Index Scan on idx_customers_city","cost":7.27,"est":397,"act":416.0,"loops":1},{"d":5,"n":"Index Scan using idx_orders_customer on orders o","cost":39.54,"est":3,"act":3.13,"loops":416}],"Mumbai":[{"d":0,"n":"Limit","cost":24018.46,"est":5,"act":5.0,"loops":1},{"d":1,"n":"Sort","cost":24019.19,"est":300,"act":5.0,"loops":1},{"d":2,"n":"HashAggregate","cost":24013.46,"est":300,"act":300.0,"loops":1},{"d":3,"n":"Hash Join","cost":23781.01,"est":45741,"act":46832.0,"loops":1},{"d":4,"n":"Seq Scan on orders o","cost":21590.0,"est":311585,"act":313729.0,"loops":1},{"d":4,"n":"Hash","cost":1189.56,"est":14680,"act":14845.0,"loops":1},{"d":5,"n":"Bitmap Heap Scan on customers c","cost":1189.56,"est":14680,"act":14845.0,"loops":1},{"d":6,"n":"Bitmap Index Scan on idx_customers_city","cost":170.39,"est":14680,"act":14845.0,"loops":1}]},"planMeta":{"Pune":{"cost":16485.38,"ms":"12.1"},"Mumbai":{"cost":24018.46,"ms":"208.1"}},"cap":{"disk":"9e020000000000000500000000000000010005000308181b07000000000000000b417368610b0081dc0500000000000000d491dd64eb0200","text":"4400000022000400000001370000000441736861ffffffff00000007313530302e3030","bin":"440000003800050000000800000000000000070000000441736861ffffffff0000000a000100000000000205dc000000080002eb64dd91d400"}};
+const $ = (s, r = document) => r.querySelector(s);
+const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const SVGNS = 'http://www.w3.org/2000/svg';
+const enc = new TextEncoder();
+
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  if (attrs) {
+    for (const k in attrs) {
+      const v = attrs[k];
+      if (v == null || v === false) continue;
+      if (k === 'class') e.className = v;
+      else if (k === 'style') e.style.cssText = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? '' : v);
+    }
+  }
+  for (const c of kids.flat()) {
+    if (c == null || c === false) continue;
+    e.append(c.nodeType ? c : String(c));
+  }
+  return e;
+}
+function sv(tag, attrs, text) {
+  const e = document.createElementNS(SVGNS, tag);
+  if (attrs) for (const k in attrs) if (attrs[k] != null) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+const fmt = (n, d = 0) => Number(n).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+const hx = arr => Array.from(arr, b => (b & 255).toString(16).padStart(2, '0')).join(' ');
+const be32 = n => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+const btn = (text, onclick, cls) => el('button', { type: 'button', class: cls || null, onclick }, text);
+
+function widget(name, fn) {
+  try { fn(); } catch (err) { console.error('[widget ' + name + ']', err); }
+}
+
+function seg(opts, cur, onPick, label) {
+  const box = el('div', { class: 'seg', role: 'group', 'aria-label': label });
+  const bs = opts.map(([v, t]) => el('button', {
+    type: 'button', 'aria-pressed': String(v === cur),
+    onclick: () => { set(v); onPick(v); }
+  }, t));
+  function set(v) { cur = v; bs.forEach((b, i) => b.setAttribute('aria-pressed', String(opts[i][0] === v))); }
+  box.append(...bs);
+  box.set = set;
+  return box;
+}
+
+function stepper(host, o) {
+  let i = o.start || 0, t = null;
+  const back = btn('Back', () => { stop(); i--; show(); });
+  const play = btn('Play', () => {
+    if (t) { stop(); return; }
+    if (i >= o.count() - 1) i = -1;
+    play.textContent = 'Pause';
+    const tick = () => { if (i >= o.count() - 1) { stop(); return; } i++; show(); };
+    tick();
+    t = setInterval(tick, o.ms || 1500);
+  }, 'pri');
+  const next = btn('Next', () => { stop(); i++; show(); });
+  const pos = el('span', { class: 'pos' });
+  function stop() { if (t) clearInterval(t); t = null; play.textContent = 'Play'; }
+  function show() {
+    const n = o.count();
+    i = Math.max(0, Math.min(n - 1, i));
+    o.render(i);
+    pos.textContent = 'Step ' + (i + 1) + ' of ' + n;
+    back.disabled = i === 0;
+    next.disabled = i >= n - 1;
+  }
+  host.append(el('div', { class: 'row ctl' }, back, play, next, pos));
+  show();
+  return { go(n) { stop(); i = n; show(); }, stop, get i() { return i; } };
+}
+
+const KW = new Set(('select from where and or not join on group by order limit offset as in is null like between insert into values ' +
+  'update set delete returning having distinct union all inner left right outer full cross exists case when then else end asc desc ' +
+  'true false drop table create index with').split(' '));
+
+function lex(src) {
+  const out = [];
+  const OPS = '+-*/<>=~!@#%^&|`?';
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i], start = i;
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '-' && src[i + 1] === '-') {
+      const j = src.indexOf('\n', i);
+      i = j < 0 ? src.length : j;
+      out.push({ t: 'cm', s: src.slice(start, i), start });
+      continue;
+    }
+    if (c === '/' && src[i + 1] === '*') {
+      const j = src.indexOf('*/', i + 2);
+      i = j < 0 ? src.length : j + 2;
+      out.push({ t: j < 0 ? 'err' : 'cm', s: src.slice(start, i), start, msg: j < 0 ? 'unterminated /* comment' : null });
+      continue;
+    }
+    if (c === "'") {
+      i++;
+      let ok = false;
+      while (i < src.length) {
+        if (src[i] === "'") {
+          if (src[i + 1] === "'") { i += 2; continue; }
+          i++; ok = true; break;
+        }
+        i++;
+      }
+      out.push({ t: ok ? 'str' : 'err', s: src.slice(start, i), start, msg: ok ? null : 'unterminated quoted string' });
+      continue;
+    }
+    if (c === '"') {
+      const j = src.indexOf('"', i + 1);
+      i = j < 0 ? src.length : j + 1;
+      out.push({ t: j < 0 ? 'err' : 'id', s: src.slice(start, i), start, msg: j < 0 ? 'unterminated quoted identifier' : null });
+      continue;
+    }
+    if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(src[i + 1] || ''))) {
+      while (i < src.length && /[0-9.]/.test(src[i])) i++;
+      out.push({ t: 'num', s: src.slice(start, i), start });
+      continue;
+    }
+    if (c === '$' && /[0-9]/.test(src[i + 1] || '')) {
+      i++;
+      while (/[0-9]/.test(src[i] || '')) i++;
+      out.push({ t: 'par', s: src.slice(start, i), start });
+      continue;
+    }
+    if (/[A-Za-z_\u0080-￿]/.test(c)) {
+      while (i < src.length && /[A-Za-z0-9_$\u0080-￿]/.test(src[i])) i++;
+      const w = src.slice(start, i);
+      out.push({ t: KW.has(w.toLowerCase()) ? 'kw' : 'id', s: w, start });
+      continue;
+    }
+    if (c === ':' && src[i + 1] === ':') { i += 2; out.push({ t: 'op', s: '::', start }); continue; }
+    if (OPS.includes(c)) {
+      while (i < src.length && OPS.includes(src[i]) &&
+        !(src[i] === '-' && src[i + 1] === '-') && !(src[i] === '/' && src[i + 1] === '*')) i++;
+      out.push({ t: 'op', s: src.slice(start, i), start });
+      continue;
+    }
+    i++;
+    out.push({ t: 'pun', s: c, start });
+  }
+  return out;
+}
+const TKNAME = { kw: 'keyword', id: 'name', str: 'string literal', num: 'number', par: 'parameter', op: 'operator', pun: 'punctuation', cm: 'comment', err: 'error' };
+function tokChips(toks, extra) {
+  return el('div', { class: 'toks' }, toks.map(t => el('span', {
+    class: 'tk ' + t.t + (extra ? extra(t) : ''), title: TKNAME[t.t]
+  }, t.s)));
+}
+
+widget('journey', () => {
+  const host = $('#journey-w');
+  const LAY = [
+    ['Client', [['client', 'Your app and driver', '--ink2']]],
+    ['Network layer', [['net', 'Network layer', '--net']]],
+    ['Front end', [['tok', 'Tokeniser', '--fe'], ['parse', 'Parser', '--fe'], ['opt', 'Optimiser', '--fe']]],
+    ['Execution engine', [['exec', 'Query executor', '--exec'], ['cache', 'Cache manager', '--exec'], ['util', 'Utility services', '--exec']]],
+    ['Transactions and concurrency', [['txn', 'Transaction manager', '--txn'], ['lock', 'Lock manager', '--txn'], ['rec', 'Recovery manager', '--txn']]],
+    ['', [['conc', 'Concurrency manager', '--txn'], ['shard', 'Shard manager', '--shard']]],
+    ['Storage engine', [['disk', 'Disk storage manager', '--stor'], ['buf', 'Buffer manager', '--stor'], ['idx', 'Index manager', '--stor']]],
+    ['', [['os', 'OS interaction', '--os']]],
+  ];
+  const sql = "SELECT c.name, SUM(o.total) AS spent FROM customers c JOIN orders o ON o.customer_id = c.id WHERE c.city = 'Pune' AND o.created_at >= '2026-01-01' GROUP BY c.name ORDER BY spent DESC LIMIT 5";
+  const qb = enc.encode(sql);
+  const qlen = 4 + qb.length + 1;
+  const qcode = [
+    '51           Q = Query message',
+    hx(be32(qlen)) + '  length ' + qlen,
+    hx(qb.slice(0, 9)) + ' …',
+    '             "' + sql.slice(0, 13) + '…"',
+    '00           end of the text'].join('\n');
+  const n1 = enc.encode('Rohan Iyer'), n2 = enc.encode('206803.26');
+  const drl = 4 + 2 + 4 + n1.length + 4 + n2.length;
+  const dcode = [
+    '44           D = DataRow',
+    hx(be32(drl)) + '  length ' + drl,
+    '00 02        2 columns',
+    hx(be32(n1.length)) + '  then ' + n1.length + ' bytes',
+    hx(n1), '             "Rohan Iyer"',
+    hx(be32(n2.length)) + '  then ' + n2.length + ' bytes',
+    hx(n2), '             "206803.26"'].join('\n');
+  const toks = lex(sql);
+  const STEPS = [
+    { on: ['client'], t: 'Your app sends SQL text', d: 'The driver holds the query as a plain string. Nothing has been checked yet: a typo or an injected quote is still just characters.', code: 'Statement st = conn.createStatement();\nResultSet rs = st.executeQuery(sql);', link: '#prepared', lk: 'Why a prepared statement is safer' },
+    { on: ['net'], t: 'The network layer frames it', d: 'Every Postgres message is a type byte, a 4-byte length and a body. One Query message carries the whole text; a prepared statement would send Parse, Bind and Execute messages instead.', code: qcode, link: '#prepared', lk: 'Prepared statements' },
+    { on: ['tok'], t: 'The tokeniser splits it into words', d: 'Keywords, names, literals and symbols. Quotes decide where a string literal ends, which is why user input glued into SQL is dangerous.', code: () => el('div', null, tokChips(toks.slice(0, 18)), el('p', { class: 'sub', style: 'margin-top:6px' }, '… ' + toks.length + ' tokens in total')), link: '#prepared', lk: 'Try the injection demo' },
+    { on: ['parse'], t: 'The parser builds a tree and resolves names', d: 'Grammar rules turn the tokens into a tree. Then every name is looked up in the system catalog: customers becomes table 16467 and = on text becomes operator 98.', code: 'SelectStmt\n  targets  c.name, SUM(o.total)\n  from     customers c JOIN orders o\n  where    city = \'Pune\' AND created_at >= …\n  group by c.name\n  order by spent DESC\n  limit    5', link: '#planner', lk: 'What happens next: the planner' },
+    { on: ['opt'], t: 'The optimiser picks a plan from statistics', d: 'Statistics say Pune is 0.40% of customers: about 397 rows (there are 416). For so few customers, looking up each one\'s orders through an index beats hashing a million orders.', code: 'nested loop with index   cost 16,406\nhash join                cost ≈22,450\nchosen: nested loop', link: '#planner', lk: 'See how the estimate is made' },
+    { on: ['exec'], t: 'The executor runs the plan tree', d: 'Each node pulls rows from the node below it. The top sort keeps only the best 5 rows, in 25 kB of memory.', code: 'Limit 5\n Sort, top-N heapsort\n  GroupAggregate: 220 groups\n   Sort by c.name: 1,304 rows\n    Nested Loop: 1,304 rows\n     Bitmap Heap Scan customers: 416\n     Index Scan orders: 416 loops', link: '#joins', lk: 'Watch the join algorithms' },
+    { on: ['txn', 'conc'], t: 'Each row version is checked against a snapshot', d: 'The query takes a snapshot when it starts. A row version is visible only if the transaction that created it had committed by then, and no committed transaction had replaced it.', code: 'xmin 670   committed before the snapshot\nxmax 0     never replaced\n→ visible', link: '#mvcc', lk: 'Play with two sessions' },
+    { on: ['lock'], t: 'Reads take only light locks', d: 'Reading takes AccessShareLock on each table and index. It conflicts only with operations such as DROP TABLE or VACUUM FULL, never with ordinary inserts and updates.', code: 'AccessShareLock on\n  customers, orders,\n  idx_customers_city,\n  idx_orders_customer', link: '#deadlock', lk: 'When locks do conflict' },
+    { on: ['buf', 'cache'], t: 'Pages come from the buffer pool', d: 'Everything is read in 8 KB pages through shared buffers. This query touched 5,727 pages: 5,375 were already in memory and 352 came from the operating system.', code: 'Buffers: shared hit=5375 read=352', link: '#buffers', lk: 'See how pages are evicted' },
+    { on: ['idx'], t: 'Indexes find the rows', d: 'The city index finds the 416 Pune customers. Then, for each one, the index on orders.customer_id is searched from root to leaf.', code: 'Bitmap Index Scan idx_customers_city\n  rows 416\nIndex Scan idx_orders_customer\n  loops 416', link: '#btree', lk: 'Search a B-tree' },
+    { on: ['disk'], t: 'Rows are bytes inside pages', d: 'A table is a series of 8 KB pages. Each page has a header, an array of pointers to its rows, free space, and the row versions packed in from the end. The orders table is 9,090 pages (71 MB).', code: '| header | pointers → | free | ← rows |\n\nrow = 23-byte header (xmin, xmax, ctid…)\n    + null bitmap + column values', link: '#bytes', lk: 'See a row byte by byte' },
+    { on: ['os'], t: 'The OS reads the file', d: 'Each table is an ordinary file. A buffer miss becomes a read of 8,192 bytes at offset page × 8,192, often served from the OS page cache rather than the disk.', code: 'pread(fd of base/5/16477,\n      buf, 8192, page * 8192)', link: '#buffers', lk: 'Caching' },
+    { on: ['exec', 'net'], t: 'Rows are serialised for the client', d: 'Each result row becomes a DataRow message: the number of columns, then each value as a length and its bytes. Values are sent as text unless the driver asks for binary.', code: dcode, link: '#bytes', lk: 'Edit a row and watch the bytes' },
+    { on: ['client'], t: 'The driver builds Java objects', d: 'The driver parses the text back into Java values. Inside the database the query took 12.1 ms to run and 0.4 ms to plan.', code: 'rs.getString("name")\n  → "Rohan Iyer"\nrs.getBigDecimal("spent")\n  → 206803.26', link: '#app', lk: 'Connections and round trips' },
+  ];
+  const boxes = {};
+  const arch = el('div', { class: 'arch', 'aria-hidden': 'true' });
+  for (const [lab, items] of LAY) {
+    const row = el('div', { class: 'boxes' });
+    for (const [id, name, c] of items) {
+      boxes[id] = el('div', { class: 'bx', style: '--c:var(' + c + ')' }, name);
+      row.append(boxes[id]);
+    }
+    arch.append(el('div', { class: 'lay' }, lab ? el('div', { class: 'lab' }, lab) : null, row));
+  }
+  const card = el('div', { class: 'stepcard', 'aria-live': 'polite' });
+  host.append(el('div', { class: 'split' }, arch, card));
+  stepper(host, {
+    count: () => STEPS.length, ms: 3600,
+    render(i) {
+      const s = STEPS[i];
+      const seen = new Set();
+      STEPS.slice(0, i).forEach(x => x.on.forEach(id => seen.add(id)));
+      for (const id in boxes) {
+        const on = s.on.includes(id);
+        boxes[id].classList.toggle('on', on);
+        boxes[id].classList.toggle('seen', !on && seen.has(id));
+      }
+      card.replaceChildren(el('h3', null, s.t), el('p', null, s.d),
+        typeof s.code === 'function' ? s.code() : el('pre', null, s.code),
+        el('a', { href: s.link, class: 'go' }, s.lk));
+    }
+  });
+});
+
+widget('inject', () => {
+  const host = $('#inj-w');
+  const PRE = "SELECT * FROM users WHERE name = '";
+  const inp = el('input', { type: 'text', id: 'inj-in', value: "x' OR '1'='1", autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
+  const presets = [["x' OR '1'='1", 'Always true'], ["x'; DROP TABLE users; --", 'Second statement'], ["O'Brien", 'A name with a quote'], ['Asha', 'A plain name']];
+  const gl = el('div'), gv = el('p', { class: 'out', 'aria-live': 'polite' });
+  const pm = el('div'), pv = el('p', { class: 'out' });
+  const tmpl = lex('SELECT * FROM users WHERE name = $1');
+  function render() {
+    const v = inp.value;
+    const toks = lex(PRE + v + "'");
+    const from = PRE.length;
+    let err = null;
+    const injected = [];
+    for (const t of toks) {
+      if (t.t === 'err') err = t.msg;
+      if (t.start >= from && t.t !== 'err') injected.push(t);
+    }
+    gl.replaceChildren(tokChips(toks, t => (t.start >= from ? ' inj' : '')));
+    if (err) {
+      gv.textContent = 'Syntax error: ' + err + '. Any quote in the input breaks the glued query, so a customer called O\'Brien gets an error page.';
+    } else if (injected.length) {
+      const has = f => injected.some(f);
+      gv.textContent = injected.length + (injected.length > 1 ? ' tokens' : ' token') + ' of SQL came from the input (marked red).' +
+        (has(t => t.t === 'kw' && t.s.toLowerCase() === 'or') ? ' OR makes the condition true for every row, so every user comes back.' : '') +
+        (has(t => t.s === ';') ? ' The semicolon starts a second statement, and the simple query protocol runs both.' : '') +
+        (has(t => t.t === 'cm') ? ' The comment swallows the rest of the query.' : '');
+    } else {
+      gv.textContent = 'Safe this time: the input stayed inside one string literal. The next quote someone types will not.';
+    }
+    pm.replaceChildren(tokChips(tmpl), el('div', { class: 'toks', style: 'margin-top:6px' }, el('span', { class: 'tk par' }, '$1 ='), el('span', { class: 'tk str' }, v || ' ')));
+    pv.textContent = 'The value travels separately in a Bind message and is compared as one string. It never passes through the tokeniser, whatever it contains.';
+  }
+  host.append(
+    el('h3', null, 'Try to break the query'),
+    el('label', { for: 'inj-in' }, 'What the user typed into the name box'),
+    inp,
+    el('div', { class: 'row', style: 'margin-top:8px' }, presets.map(([v, t]) => btn(t, () => { inp.value = v; render(); }, 'small'))),
+    el('div', { class: 'grid2 stack', style: 'margin-top:14px' },
+      el('div', null, el('h4', null, 'Glued into the SQL text'), gl, gv),
+      el('div', null, el('h4', null, 'Sent as a parameter'), pm, pv)));
+  inp.addEventListener('input', render);
+  render();
+});
+
+widget('plancache', () => {
+  const host = $('#pc-w');
+  const EST = { Pune: 397, Mumbai: 14680 }, ACT = { Pune: 416, Mumbai: 14845 };
+  let runs = [];
+  const list = el('div', { class: 'plan' });
+  const out = el('p', { class: 'out', 'aria-live': 'polite' });
+  function run(city) {
+    const n = runs.length + 1;
+    const generic = n > 5;
+    runs.push({ n, city, generic, est: generic ? 40 : EST[city], act: ACT[city] });
+    render();
+  }
+  function render() {
+    list.replaceChildren(...runs.slice(-8).map(r => {
+      const off = Math.max(r.est / r.act, r.act / r.est);
+      return el('div', { class: 'n' },
+        el('div', { class: 'nm' }, 'Run ' + r.n + ', ' + r.city + ': ' + (r.generic ? 'generic plan' : 'custom plan')),
+        el('div', { class: 'er' }, 'est ' + fmt(r.est) + ' · actual ' + fmt(r.act) + ' ', off >= 8 ? el('span', { class: 'chip bad' }, Math.round(off) + '× off') : null));
+    }));
+    const last = runs[runs.length - 1];
+    if (!last) out.textContent = 'Run the statement a few times.';
+    else if (last.n < 5) out.textContent = 'Runs 1 to 5 are planned for the actual value. ' + (5 - last.n) + ' more before Postgres considers a generic plan.';
+    else if (last.n === 5) out.textContent = 'Five custom plans done. On the next run Postgres compares a generic plan with the average cost of these.';
+    else if (last.n === 6) out.textContent = 'The generic plan assumes an average city, 40 rows, so it looks cheaper and wins. The real server did exactly this after five custom plans.';
+    else out.textContent = 'Every run now uses the plan made for 40 rows: 10× off for Pune and 371× off for Mumbai. In a join, that is how a nested loop ends up where a hash join was needed.';
+  }
+  host.append(
+    el('h3', null, 'Plan caching with a skewed column'),
+    el('pre', null, "PREPARE by_city AS\n  SELECT count(*) FROM customers\n  WHERE city = $1;\nEXECUTE by_city('Pune');"),
+    el('div', { class: 'row' }, btn("Run with 'Pune'", () => run('Pune'), 'pri'), btn("Run with 'Mumbai'", () => run('Mumbai')), btn('Reset', () => { runs = []; render(); })),
+    el('div', { style: 'margin-top:10px' }, list), out);
+  ['Pune', 'Pune', 'Mumbai'].forEach(run);
+});
+
+widget('planner', () => {
+  const host = $('#planner-w');
+  const C = DATA.city;
+  let city = 'Pune';
+  function est(name) {
+    const k = C.mcv.indexOf(name);
+    if (k >= 0) return { f: C.mcf[k], rows: Math.round(C.mcf[k] * C.n), listed: true };
+    const f = (1 - C.null - C.mcvtot) / (C.nd - C.mcv.length);
+    return { f, rows: Math.round(f * C.n), listed: false };
+  }
+  const bars = el('div', { class: 'bars' });
+  const math = el('p', { class: 'out', 'aria-live': 'polite' });
+  const chartBox = el('div', { class: 'chart' });
+  const plan = el('div');
+  const SW = DATA.sweep.filter(r => r.n <= 20000);
+
+  function renderBars() {
+    const max = C.mcf[0];
+    const rows = C.mcv.map((name, k) => el('div', { class: 'bar' + (name === city ? ' sel' : '') },
+      el('span', null, name), el('span', { class: 't', style: 'width:' + (C.mcf[k] / max * 100).toFixed(2) + '%' }),
+      el('span', { class: 'v' }, fmt(C.mcf[k] * 100, 2) + '%')));
+    const e = est(city);
+    if (!e.listed) rows.push(el('div', { class: 'bar sel ghost' }, el('span', null, city), el('span', { class: 't', style: 'width:8px' }), el('span', { class: 'v' }, fmt(e.f * 100, 4) + '%')));
+    bars.replaceChildren(...rows);
+    const a = C.actual[city];
+    math.textContent = e.listed
+      ? city + ' is in the list with frequency ' + fmt(e.f * 100, 3) + '%. Estimate: ' + fmt(e.f * 100, 3) + '% × 100,000 rows = ' + fmt(e.rows) + '. Actual: ' + fmt(a) + '.'
+      : city + " isn't in the list, so it gets an equal share of the rest: (100% − " + fmt(C.null * 100, 2) + '% NULL − ' + fmt(C.mcvtot * 100, 2) + '% listed) ÷ ' + fmt(C.nd - C.mcv.length) + ' other cities × 100,000 = ' + fmt(e.rows) + '. Actual: ' + fmt(a) + '.';
+  }
+
+  // chart
+  const svg = sv('svg', { role: 'img', 'aria-label': 'Line chart: nested loop cost rises with the number of matching customers while hash join cost stays near 22,400; the lines cross at about 610 customers.' });
+  const tip = el('div', { class: 'tip' });
+  chartBox.append(svg, tip);
+  const H = 250, ML = 46, MR = 14, MT = 16, MB = 44;
+  const X0 = Math.log10(5), X1 = Math.log10(20000), YMAX = 60000;
+  let W = 0, idx = -1, crossLine = null, dot1 = null, dot2 = null;
+  const xs = v => ML + (Math.log10(v) - X0) / (X1 - X0) * (W - ML - MR);
+  const ys = v => MT + (1 - v / YMAX) * (H - MT - MB);
+  let cross = null;
+  for (let k = 1; k < SW.length; k++) {
+    const a = SW[k - 1], b = SW[k], da = a.nl - a.hash, db = b.nl - b.hash;
+    if (da < 0 && db >= 0) {
+      const f = -da / (db - da);
+      cross = { n: 10 ** (Math.log10(a.n) + f * (Math.log10(b.n) - Math.log10(a.n))), c: a.hash + f * (b.hash - a.hash) };
+      break;
+    }
+  }
+  function nearest(px) {
+    let best = 0, bd = Infinity;
+    SW.forEach((r, k) => { const d = Math.abs(xs(r.n) - px); if (d < bd) { bd = d; best = k; } });
+    return best;
+  }
+  function pick(k) {
+    idx = k;
+    if (k < 0) {
+      crossLine.setAttribute('visibility', 'hidden'); dot1.setAttribute('visibility', 'hidden'); dot2.setAttribute('visibility', 'hidden');
+      tip.style.display = 'none';
+      return;
+    }
+    const r = SW[k], x = xs(r.n);
+    crossLine.setAttribute('x1', x); crossLine.setAttribute('x2', x); crossLine.setAttribute('visibility', 'visible');
+    dot1.setAttribute('cx', x); dot1.setAttribute('cy', ys(r.nl)); dot1.setAttribute('visibility', 'visible');
+    dot2.setAttribute('cx', x); dot2.setAttribute('cy', ys(r.hash)); dot2.setAttribute('visibility', 'visible');
+    tip.replaceChildren(
+      el('div', { class: 'muted' }, fmt(r.n) + ' customers'),
+      el('div', null, el('span', { class: 'k', style: 'background:var(--s1)' }), el('b', null, fmt(r.nl)), ' nested loop'),
+      el('div', null, el('span', { class: 'k', style: 'background:var(--s2)' }), el('b', null, fmt(r.hash)), ' hash join'));
+    tip.style.display = 'block';
+    const cw = chartBox.clientWidth, px = x * cw / W;
+    let left = px + 12;
+    if (left + tip.offsetWidth > cw) left = px - tip.offsetWidth - 12;
+    tip.style.left = Math.max(0, left) + 'px';
+    tip.style.top = '6px';
+  }
+  function draw() {
+    W = Math.max(280, chartBox.clientWidth);
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.setAttribute('height', H);
+    svg.replaceChildren();
+    for (const v of [0, 20000, 40000, 60000]) {
+      svg.append(sv('line', { class: v ? 'gl' : 'ax', x1: ML, x2: W - MR, y1: ys(v), y2: ys(v) }));
+      svg.append(sv('text', { x: ML - 6, y: ys(v) + 4, 'text-anchor': 'end' }, v ? v / 1000 + 'k' : '0'));
+    }
+    for (const v of [10, 100, 1000, 10000]) {
+      svg.append(sv('line', { class: 'ax', x1: xs(v), x2: xs(v), y1: H - MB, y2: H - MB + 5 }));
+      svg.append(sv('text', { x: xs(v), y: H - MB + 18, 'text-anchor': 'middle' }, fmt(v)));
+    }
+    svg.append(sv('text', { x: (ML + W - MR) / 2, y: H - 6, 'text-anchor': 'middle' }, 'Matching customers (log scale)'));
+    const path = key => SW.map((r, k) => (k ? 'L' : 'M') + xs(r.n).toFixed(1) + ',' + ys(r[key]).toFixed(1)).join('');
+    svg.append(sv('path', { class: 'l2', d: path('hash') }), sv('path', { class: 'l1', d: path('nl') }));
+    if (cross) {
+      svg.append(sv('circle', { cx: xs(cross.n), cy: ys(cross.c), r: 4.5, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5 }));
+      svg.append(sv('text', { x: xs(cross.n) + 8, y: ys(cross.c) + 20 }, 'cross at ≈' + Math.round(cross.n / 10) * 10));
+    }
+    const e = est(city).rows, mx = xs(Math.max(5, e)), right = mx > W * 0.6;
+    svg.append(sv('line', { class: 'mk', x1: mx, x2: mx, y1: MT, y2: H - MB }));
+    svg.append(sv('text', { x: mx + (right ? -6 : 6), y: right ? H - MB - 8 : MT + 12, 'text-anchor': right ? 'end' : 'start', 'font-weight': 700 }, city + ': ' + fmt(e)));
+    crossLine = sv('line', { class: 'cross', y1: MT, y2: H - MB, visibility: 'hidden' });
+    dot1 = sv('circle', { r: 4.5, fill: 'var(--s1)', stroke: 'var(--panel)', 'stroke-width': 2, visibility: 'hidden' });
+    dot2 = sv('circle', { r: 4.5, fill: 'var(--s2)', stroke: 'var(--panel)', 'stroke-width': 2, visibility: 'hidden' });
+    const hit = sv('rect', { x: ML, y: MT, width: W - ML - MR, height: H - MT - MB, fill: 'transparent', tabindex: 0, 'aria-label': 'Chart values: use the left and right arrow keys', style: 'touch-action:pan-y' });
+    svg.append(crossLine, dot1, dot2, hit);
+    const at = ev => { const r = svg.getBoundingClientRect(); pick(nearest((ev.clientX - r.left) * W / r.width)); };
+    hit.addEventListener('pointermove', at);
+    hit.addEventListener('pointerdown', at);
+    hit.addEventListener('pointerleave', ev => { if (ev.pointerType === 'mouse') pick(-1); });
+    hit.addEventListener('keydown', ev => {
+      if (ev.key === 'ArrowRight') { pick(Math.min(SW.length - 1, idx + 1)); ev.preventDefault(); }
+      if (ev.key === 'ArrowLeft') { pick(Math.max(0, idx - 1)); ev.preventDefault(); }
+    });
+    hit.addEventListener('blur', () => pick(-1));
+    idx = -1;
+  }
+  let lastW = 0;
+  const plannerChartObserver = new ResizeObserver(() => {
+    const w = chartBox.clientWidth;
+    if (w && w !== lastW) { lastW = w; draw(); }
+  });
+  plannerChartObserver.observe(chartBox);
+
+  function renderPlan() {
+    const p = DATA.plans[city];
+    if (!p) {
+      plan.replaceChildren(el('p', { class: 'sub' }, 'No plan was captured for this city. With about 7 matching customers the nested loop is far cheaper, so the planner would choose it.'));
+      return;
+    }
+    const m = DATA.planMeta[city];
+    plan.replaceChildren(
+      el('p', { class: 'sub' }, 'EXPLAIN ANALYZE for ' + city + ': estimated cost ' + fmt(m.cost) + (m.ms ? ', ran in ' + m.ms + ' ms' : '') + '. Compare estimated and actual rows at each node.'),
+      el('div', { class: 'plan' }, p.map(n => el('div', { class: 'n', style: 'padding-left:' + n.d * 12 + 'px' },
+        el('div', { class: 'nm' }, n.n),
+        el('div', { class: 'er' }, 'estimated ' + fmt(n.est) + ' rows · actual ' + (n.loops > 1 ? fmt(n.act, 2) + ' × ' + fmt(n.loops) + ' loops' : fmt(n.act)))))));
+  }
+  function render() { renderBars(); if (W) draw(); renderPlan(); }
+
+  host.append(
+    seg([['Pune', 'Pune'], ['Mumbai', 'Mumbai'], ['Town-0123', 'Town-0123']], city, v => { city = v; render(); }, 'City'),
+    el('h3', null, 'Most common values of customers.city'),
+    el('p', { class: 'sub' }, 'From pg_stats: 15 cities cover ' + fmt(C.mcvtot * 100, 1) + '% of rows, ' + fmt(C.null * 100, 1) + '% are NULL, and ANALYZE estimates ' + fmt(C.nd) + ' distinct cities (there are really ' + fmt(C.ndTrue) + ').'),
+    bars, math,
+    el('h3', { style: 'margin-top:20px' }, 'Which join is cheaper?'),
+    el('p', { class: 'sub' }, 'Estimated cost of the same join for different numbers of matching customers, from a sweep of real EXPLAIN runs. Tap or drag on the chart.'),
+    el('div', { class: 'chartkey' }, el('span', null, el('i', { style: 'background:var(--s1)' }), 'Nested loop with index'), el('span', null, el('i', { style: 'background:var(--s2)' }), 'Hash join')),
+    chartBox,
+    el('details', null, el('summary', null, 'Show the numbers as a table'), el('div', { class: 'scrollx' }, el('table', null,
+      el('thead', null, el('tr', null, el('th', null, 'Customers'), el('th', null, 'Nested loop'), el('th', null, 'Hash join'), el('th', null, 'Chosen'))),
+      el('tbody', null, SW.map(r => el('tr', null, el('td', { class: 'num' }, fmt(r.n)), el('td', { class: 'num' }, fmt(r.nl)), el('td', { class: 'num' }, fmt(r.hash)), el('td', null, r.chosen))))))),
+    el('h3', { style: 'margin-top:20px' }, 'The plan it ran'),
+    plan);
+  render();
+});
+
+widget('joins', () => {
+  const host = $('#join-w');
+  const CU = [{ id: 3, n: 'Priya' }, { id: 7, n: 'Asha' }, { id: 9, n: 'Rohan' }, { id: 12, n: 'Neha' }];
+  const OR = [{ id: 101, c: 7 }, { id: 102, c: 3 }, { id: 103, c: 12 }, { id: 104, c: 7 }, { id: 105, c: 5 }, { id: 106, c: 9 }, { id: 107, c: 3 }, { id: 108, c: 1 }];
+  function genNL() {
+    const st = [], out = [];
+    let comps = 0;
+    st.push({ ci: -1, oi: -1, comps, out: [], note: 'For each Pune customer (the outer side), scan all the orders (the inner side).' });
+    for (let a = 0; a < CU.length; a++) {
+      for (let b = 0; b < OR.length; b++) {
+        comps++;
+        const m = OR[b].c === CU[a].id;
+        if (m) out.push(CU[a].n + ' + order ' + OR[b].id);
+        st.push({ ci: a, oi: b, m, comps, out: out.slice(), note: 'Customer ' + CU[a].id + ' vs order ' + OR[b].id + ' (customer ' + OR[b].c + '): ' + (m ? 'match.' : 'no match.') });
+      }
+    }
+    st.push({ ci: -1, oi: -1, comps, out: out.slice(), note: 'Done: ' + comps + ' comparisons for 4 × 8 rows. With an index on orders.customer_id, each inner scan becomes one quick lookup; that is what the Pune plan did 416 times.' });
+    return st;
+  }
+  function genHash() {
+    const st = [], out = [], B = [[], [], [], []];
+    let comps = 0;
+    const snap = () => B.map(b => b.slice());
+    st.push({ B: snap(), bk: -1, oi: -1, comps, out: [], note: 'Build phase: put each customer in a bucket by hash(id) = id mod 4.' });
+    for (const c of CU) {
+      const k = c.id % 4;
+      B[k].push(c);
+      st.push({ B: snap(), bk: k, oi: -1, comps, out: [], note: 'Customer ' + c.id + ' goes into bucket ' + k + '.' });
+    }
+    OR.forEach((o, b) => {
+      const k = o.c % 4;
+      let m = null;
+      for (const c of B[k]) { comps++; if (c.id === o.c) m = c; }
+      if (m) out.push(m.n + ' + order ' + o.id);
+      st.push({ B: snap(), bk: k, oi: b, m: !!m, comps, out: out.slice(), note: 'Probe: order ' + o.id + ' is for customer ' + o.c + ', so look only in bucket ' + k + ' (' + B[k].length + ' entr' + (B[k].length === 1 ? 'y' : 'ies') + '): ' + (m ? 'match.' : 'no match.') });
+    });
+    st.push({ B: snap(), bk: -1, oi: -1, comps, out: out.slice(), note: 'Done: ' + comps + ' comparisons. Each side was read once, and memory held only the smaller side. Mumbai\'s real hash table used 760 kB.' });
+    return st;
+  }
+  function genMerge() {
+    const cs = CU.slice().sort((x, y) => x.id - y.id);
+    const os = OR.slice().sort((x, y) => x.c - y.c || x.id - y.id);
+    const st = [], out = [];
+    let comps = 0, i = 0, j = 0;
+    st.push({ cs, os, ci: -1, oi: -1, comps, out: [], note: 'Both sides sorted by customer id, by a sort or by reading an index in order. Now walk them together.' });
+    while (i < cs.length && j < os.length) {
+      comps++;
+      const a = cs[i], b = os[j];
+      if (a.id === b.c) {
+        out.push(a.n + ' + order ' + b.id);
+        st.push({ cs, os, ci: i, oi: j, m: true, comps, out: out.slice(), note: a.id + ' = ' + b.c + ': match, move to the next order.' });
+        j++;
+      } else if (a.id < b.c) {
+        st.push({ cs, os, ci: i, oi: j, comps, out: out.slice(), note: a.id + ' < ' + b.c + ': move to the next customer.' });
+        i++;
+      } else {
+        st.push({ cs, os, ci: i, oi: j, comps, out: out.slice(), note: a.id + ' > ' + b.c + ': move to the next order.' });
+        j++;
+      }
+    }
+    st.push({ cs, os, ci: -1, oi: -1, comps, out: out.slice(), note: 'Done: ' + comps + ' comparisons in a single pass over each sorted side.' });
+    return st;
+  }
+  const gen = { nl: genNL, hash: genHash, merge: genMerge };
+  let alg = 'nl', steps = gen.nl();
+  const left = el('div', { class: 'jcol' }), right = el('div', { class: 'jcol' });
+  const note = el('p', { class: 'out', 'aria-live': 'polite' }), meter = el('div', { class: 'meter' }), outs = el('div', { class: 'outrows' });
+  function render(i) {
+    const s = steps[i];
+    const cs = s.cs || CU, os = s.os || OR;
+    if (alg === 'hash') {
+      left.replaceChildren(el('h4', null, 'Hash table of customers'),
+        el('div', { class: 'buckets' }, s.B.map((b, k) => el('div', { class: 'bk' + (s.bk === k ? ' cur' : '') }, el('b', null, 'bucket ' + k), b.map(c => el('div', null, c.id + ' ' + c.n))))));
+    } else {
+      left.replaceChildren(el('h4', null, alg === 'merge' ? 'Customers, sorted' : 'Customers (outer)'),
+        ...cs.map((c, k) => el('div', { class: 'jr' + (k === s.ci ? (s.m ? ' hit' : ' cur') : '') }, c.id + ' ' + c.n)));
+    }
+    right.replaceChildren(el('h4', null, alg === 'merge' ? 'Orders, sorted by customer' : 'Orders'),
+      ...os.map((o, k) => el('div', { class: 'jr' + (k === s.oi ? (s.m ? ' hit' : ' cur') : '') }, 'order ' + o.id + ', cust. ' + o.c)));
+    note.textContent = s.note;
+    meter.replaceChildren('Comparisons so far: ', el('b', null, String(s.comps)));
+    outs.replaceChildren(...(s.out.length ? s.out.map(t => el('span', { class: 'chip hot' }, t)) : [el('span', { class: 'muted', style: 'font-size:14px' }, 'none yet')]));
+  }
+  host.append(
+    seg([['nl', 'Nested loop'], ['hash', 'Hash join'], ['merge', 'Merge join']], alg, v => { alg = v; steps = gen[v](); st.go(0); }, 'Join algorithm'),
+    el('div', { class: 'jcols' }, left, right), note, meter,
+    el('div', { class: 'sub', style: 'margin:8px 0 0' }, 'Joined rows'), outs);
+  const st = stepper(host, { count: () => steps.length, ms: 750, start: 6, render });
+});
+
+const sizeStr = b => b >= 1099511627776 ? fmt(b / 1099511627776, 1) + ' TB' : b >= 1073741824 ? fmt(b / 1073741824, 1) + ' GB' : b >= 1048576 ? fmt(b / 1048576, 1) + ' MB' : fmt(b / 1024, 0) + ' kB';
+
+widget('btree', () => {
+  const host = $('#bt-w');
+  const MAX = 3, INIT = [5, 12, 18, 23, 31, 37, 42, 48, 56, 63];
+  const KW = 26, PADX = 8, GAP = 10, LH = 62, NH = 30;
+  let root, lastPath = null, hitKey = null;
+  function insert(key) {
+    const path = [];
+    let n = root;
+    while (!n.leaf) {
+      path.push(n);
+      let i = 0;
+      while (i < n.keys.length && key >= n.keys[i]) i++;
+      n = n.kids[i];
+    }
+    if (n.keys.includes(key)) return { dup: true, notes: [] };
+    n.keys.push(key);
+    n.keys.sort((a, b) => a - b);
+    const notes = [];
+    let cur = n;
+    while (cur.keys.length > MAX) {
+      let up, right;
+      if (cur.leaf) {
+        const mid = Math.ceil(cur.keys.length / 2);
+        right = { leaf: true, keys: cur.keys.slice(mid) };
+        cur.keys = cur.keys.slice(0, mid);
+        up = right.keys[0];
+        notes.push('the leaf was full, so it split and ' + up + ' was copied up');
+      } else {
+        const mid = Math.floor(cur.keys.length / 2);
+        up = cur.keys[mid];
+        right = { leaf: false, keys: cur.keys.slice(mid + 1), kids: cur.kids.slice(mid + 1) };
+        cur.keys = cur.keys.slice(0, mid);
+        cur.kids = cur.kids.slice(0, mid + 1);
+        notes.push('the inner page split and ' + up + ' moved up');
+      }
+      const parent = path.pop();
+      if (!parent) {
+        root = { leaf: false, keys: [up], kids: [cur, right] };
+        notes.push('a new root was added, so the tree grew one level');
+        break;
+      }
+      const i = parent.kids.indexOf(cur);
+      parent.keys.splice(i, 0, up);
+      parent.kids.splice(i + 1, 0, right);
+      cur = parent;
+    }
+    return { notes };
+  }
+  function search(key) {
+    const path = [];
+    let n = root;
+    for (;;) {
+      path.push(n);
+      if (n.leaf) break;
+      let i = 0;
+      while (i < n.keys.length && key >= n.keys[i]) i++;
+      n = n.kids[i];
+    }
+    return { path, found: n.keys.includes(key) };
+  }
+  function allKeys(n = root, out = []) { if (n.leaf) out.push(...n.keys); else n.kids.forEach(k => allKeys(k, out)); return out; }
+  function height() { let h = 1, n = root; while (!n.leaf) { h++; n = n.kids[0]; } return h; }
+  function reset() { root = { leaf: true, keys: [] }; INIT.forEach(insert); lastPath = null; hitKey = null; }
+
+  const svg = sv('svg', { role: 'img', 'aria-label': 'B-tree pages and their keys' });
+  const box = el('div', { class: 'tree scrollx' }, svg);
+  function draw() {
+    const pos = new Map();
+    let x = 0, depth = 0;
+    const width = n => Math.max(1, n.keys.length) * KW + PADX * 2;
+    (function place(n, d) {
+      depth = Math.max(depth, d + 1);
+      if (n.leaf) { const w = width(n); pos.set(n, { x, y: d * LH, w }); x += w + GAP; return; }
+      n.kids.forEach(k => place(k, d + 1));
+      const a = pos.get(n.kids[0]), b = pos.get(n.kids[n.kids.length - 1]), w = width(n);
+      pos.set(n, { x: (a.x + b.x + b.w) / 2 - w / 2, y: d * LH, w });
+    })(root, 0);
+    let minX = Infinity, maxX = -Infinity;
+    pos.forEach(p => { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x + p.w); });
+    const pad = 8, need = maxX - minX + pad * 2, Wt = Math.max(need, box.clientWidth || 300);
+    const off = pad - minX + (Wt - need) / 2, Ht = (depth - 1) * LH + NH + pad * 2;
+    svg.setAttribute('width', Wt); svg.setAttribute('height', Ht); svg.setAttribute('viewBox', '0 0 ' + Wt + ' ' + Ht);
+    svg.replaceChildren();
+    const onPath = new Set(lastPath || []);
+    pos.forEach((p, n) => {
+      if (n.leaf) return;
+      n.kids.forEach((k, i) => {
+        const q = pos.get(k);
+        svg.append(sv('line', {
+          class: 'edge' + (onPath.has(n) && onPath.has(k) ? ' path' : ''),
+          x1: off + p.x + PADX + i * KW, y1: pad + p.y + NH, x2: off + q.x + q.w / 2, y2: pad + q.y
+        }));
+      });
+    });
+    pos.forEach((p, n) => {
+      svg.append(sv('rect', { class: 'node' + (n.leaf ? ' leaf' : '') + (onPath.has(n) ? ' path' : ''), x: off + p.x, y: pad + p.y, width: p.w, height: NH, rx: 6 }));
+      n.keys.forEach((k, j) => svg.append(sv('text', {
+        x: off + p.x + PADX + j * KW + KW / 2, y: pad + p.y + 20, 'text-anchor': 'middle',
+        class: n.leaf && onPath.has(n) && k === hitKey ? 'hitk' : null
+      }, String(k))));
+    });
+  }
+  const inp = el('input', { type: 'number', id: 'bt-in', min: 1, max: 999, value: 42, inputmode: 'numeric', style: 'max-width:96px' });
+  const out = el('p', { class: 'out', 'aria-live': 'polite' });
+  const LEVEL = (k, n) => (k === 0 ? (n === 1 ? 'the root, which is also the leaf' : 'root') : k === n - 1 ? 'leaf' : 'inner page');
+  function doSearch() {
+    const key = parseInt(inp.value, 10);
+    if (!Number.isFinite(key)) { out.textContent = 'Type a whole number first.'; return; }
+    const r = search(key);
+    lastPath = r.path; hitKey = r.found ? key : null;
+    draw();
+    out.textContent = 'Search for ' + key + ': read ' + r.path.length + ' page' + (r.path.length > 1 ? 's' : '') + ' (' + r.path.map((_, k) => LEVEL(k, r.path.length)).join(' → ') + '). ' + (r.found ? 'Found it in the leaf.' : 'It is not in the leaf, so it does not exist.');
+  }
+  function doInsert(key) {
+    if (!Number.isFinite(key)) { out.textContent = 'Type a whole number first.'; return; }
+    const r = insert(key);
+    const s = search(key);
+    lastPath = s.path; hitKey = key;
+    draw();
+    out.textContent = r.dup ? key + ' is already in the index.' : 'Inserted ' + key + ': ' + (r.notes.length ? r.notes.join('; ') : 'the leaf had room') + '. Height: ' + height() + ' levels.';
+  }
+  function insertRandom() {
+    const have = new Set(allKeys());
+    const free = [];
+    for (let k = 1; k < 100; k++) if (!have.has(k)) free.push(k);
+    let last = null;
+    for (let t = 0; t < 3 && free.length; t++) last = free.splice(Math.floor(Math.random() * free.length), 1)[0], insert(last);
+    const s = search(last);
+    lastPath = s.path; hitKey = last;
+    draw();
+    out.textContent = 'Inserted three random keys; the last was ' + last + '. Height: ' + height() + ' levels.';
+  }
+  host.append(
+    el('h3', null, 'Search and insert'),
+    el('div', { class: 'row' }, el('label', { for: 'bt-in' }, 'Key'), inp, btn('Search', doSearch, 'pri'), btn('Insert', () => doInsert(parseInt(inp.value, 10)))),
+    el('div', { class: 'row', style: 'margin-top:8px' }, btn('Insert 3 random keys', insertRandom), btn('Reset', () => { reset(); draw(); out.textContent = 'Back to the starting tree.'; })),
+    box, out);
+  reset();
+  draw();
+  doSearch();
+  let lastW = 0;
+  const btreeObserver = new ResizeObserver(() => { if (box.clientWidth !== lastW) { lastW = box.clientWidth; draw(); } });
+  btreeObserver.observe(box);
+});
+
+widget('btheight', () => {
+  const host = $('#bth-w');
+  const LEAF = 366, INNER = 285;
+  const vals = Array.from({ length: 15 }, (_, i) => Math.round(10 ** (3 + i / 2)));
+  const r = el('input', { type: 'range', min: 0, max: 14, step: 1, value: 6, id: 'bth-r' });
+  const lab = el('div', { class: 'big num' }), res = el('p', { class: 'out' }), lv = el('div', { class: 'levels' }), note = el('p', { class: 'sub', style: 'margin-top:8px' });
+  function render() {
+    const n = vals[+r.value];
+    const lvls = [Math.ceil(n / LEAF)];
+    while (lvls[lvls.length - 1] > 1) lvls.push(Math.ceil(lvls[lvls.length - 1] / INNER));
+    const total = lvls.reduce((a, b) => a + b, 0) + 1;
+    lab.textContent = fmt(n) + ' rows';
+    res.replaceChildren('Height ', el('b', null, String(lvls.length)), ': a lookup reads ' + lvls.length + ' index page' + (lvls.length > 1 ? 's' : '') + ', then the row. The index is ' + fmt(total) + ' pages (' + sizeStr(total * 8192) + ').');
+    const top = lvls.slice().reverse(), max = Math.log10(lvls[0] + 1);
+    lv.replaceChildren(...top.map((p, k) => el('div', { class: 'lv' },
+      el('span', null, k === 0 ? 'Root' : k === top.length - 1 ? 'Leaves' : 'Inner'),
+      el('div', { style: 'display:flex;align-items:center;gap:8px;min-width:0' },
+        el('span', { class: 't', style: 'width:' + Math.max(2, Math.log10(p + 1) / max * 68).toFixed(1) + '%' }),
+        el('span', { class: 'num', style: 'font-size:14px;white-space:nowrap' }, fmt(p) + (p === 1 ? ' page' : ' pages'))))));
+    note.textContent = n === 1000000 ? 'Check: the real orders_pkey on 1,000,000 rows has exactly 2,745 pages and 3 levels.' : 'Bar lengths use a log scale.';
+  }
+  r.addEventListener('input', render);
+  host.append(
+    el('h3', null, 'How tall does a real index get?'),
+    el('p', { class: 'sub' }, 'An orders_pkey entry is 16 bytes plus a 4-byte pointer, so a leaf page holds about 366 entries and an inner page about 285 when keys arrive in order.'),
+    el('label', { for: 'bth-r' }, 'Rows in the table'), lab, r, res, lv, note);
+  render();
+});
+
+widget('composite', () => {
+  const host = $('#cx-w');
+  const R = [['Bengaluru', '2026-02-10', 540], ['Bengaluru', '2026-08-03', 1250], ['Delhi', '2026-01-05', 300], ['Delhi', '2026-07-19', 880], ['Delhi', '2026-11-02', 410], ['Mumbai', '2026-03-14', 990], ['Mumbai', '2026-06-30', 150], ['Mumbai', '2026-09-21', 760], ['Pune', '2026-02-27', 620], ['Pune', '2026-07-08', 1840], ['Pune', '2026-10-15', 275], ['Pune', '2026-12-01', 930], ['Surat', '2026-05-11', 480], ['Surat', '2026-08-25', 1100]]
+    .map(([city, date, total]) => ({ city, date, total }));
+  const IX = {
+    cd: { cols: ['city', 'date'], label: '(city, created_at)' },
+    dc: { cols: ['date', 'city'], label: '(created_at, city)' },
+    c: { cols: ['city'], label: '(city)' },
+    cdi: { cols: ['city', 'date'], inc: true, label: '(city, created_at) INCLUDE (total)' },
+  };
+  const Q = [
+    { sql: "WHERE city = 'Pune' AND created_at >= '2026-07-01'", eq: { city: 'Pune' }, ge: '2026-07-01' },
+    { sql: "WHERE created_at >= '2026-07-01'", ge: '2026-07-01' },
+    { sql: "WHERE city = 'Pune' ORDER BY created_at DESC LIMIT 2", eq: { city: 'Pune' }, order: 'date', limit: 2 },
+    { sql: "SELECT city, created_at, total … WHERE city = 'Pune' AND created_at >= '2026-07-01'", eq: { city: 'Pune' }, ge: '2026-07-01', covered: true },
+    { sql: "WHERE lower(city) = 'pune'", fn: true },
+  ];
+  let ixKey = 'cd', qi = 0;
+  function evaluate(ix, q) {
+    const S = R.slice().sort((a, b) => { for (const c of ix.cols) { if (a[c] < b[c]) return -1; if (a[c] > b[c]) return 1; } return 0; });
+    const match = r => (q.fn ? r.city.toLowerCase() === 'pune' : (!q.eq || r.city === q.eq.city) && (!q.ge || r.date >= q.ge));
+    const pref = [];
+    if (!q.fn) {
+      for (const c of ix.cols) {
+        if (q.eq && c in q.eq) pref.push({ c, eq: q.eq[c] });
+        else if (q.ge && c === 'date') { pref.push({ c, ge: q.ge }); break; }
+        else break;
+      }
+    }
+    const inPref = r => pref.every(p => (p.eq !== undefined ? r[p.c] === p.eq : r[p.c] >= p.ge));
+    const eqN = pref.filter(p => p.eq !== undefined).length;
+    let read = [], mode, sort = false;
+    if (pref.length) {
+      read = S.map((_, i) => i).filter(i => inPref(S[i]));
+      mode = 'seek';
+      if (q.order) {
+        if (ix.cols[eqN] === q.order) {
+          const back = read.slice().reverse();
+          read = [];
+          let f = 0;
+          for (const i of back) { read.push(i); if (match(S[i]) && ++f === q.limit) break; }
+        } else sort = true;
+      }
+    } else if (q.order && ix.cols[0] === q.order) {
+      mode = 'walk';
+      let f = 0;
+      for (let i = S.length - 1; i >= 0; i--) { read.push(i); if (match(S[i]) && ++f === q.limit) break; }
+    } else {
+      mode = 'full';
+      read = S.map((_, i) => i);
+      if (q.order) sort = true;
+    }
+    const matches = read.filter(i => match(S[i]));
+    const predCols = [...Object.keys(q.eq || {}), ...(q.ge ? ['date'] : [])];
+    const inIndex = predCols.every(c => ix.cols.includes(c));
+    let heap;
+    if (mode === 'full') heap = R.length;
+    else if (ix.inc && q.covered) heap = 0;
+    else heap = inIndex ? (q.limit && !sort ? Math.min(q.limit, matches.length) : matches.length) : read.length;
+    return { S, read: new Set(read), match: new Set(matches), mode, sort, heap };
+  }
+  function verdict(ix, q, r) {
+    const lines = [], nRead = r.read.size, nMatch = r.match.size;
+    if (r.mode === 'full') {
+      lines.push(['bad', q.fn ? 'The index stores city, not lower(city), so it cannot be searched for this condition.' : 'The rows you want are scattered through the index order; no single slice holds them.']);
+      lines.push(['wait', 'The database scans the whole table and tests all ' + R.length + ' rows.' +
+        (q.fn ? ' Fix: CREATE INDEX ON orders (lower(city)).' : ' Lead the index with created_at. Postgres 18 and MySQL 8 can sometimes skip-scan over a few distinct leading values.')]);
+    } else {
+      if (r.mode === 'walk') lines.push(['ok', 'Walks the index from the newest date and stops after ' + q.limit + ' Pune rows: ' + nRead + ' entries read, ' + (nRead - nMatch) + ' skipped, no sort.']);
+      else {
+        lines.push(['ok', 'Seeks straight to the first wanted entry, then reads ' + nRead + ' entr' + (nRead === 1 ? 'y' : 'ies') + ' in a row.']);
+        if (nRead > nMatch) lines.push(['wait', (nRead - nMatch) + ' of them ' + (nRead - nMatch === 1 ? "doesn't" : "don't") + ' match and ' + (nRead - nMatch === 1 ? 'is' : 'are') + ' filtered out one by one.']);
+      }
+      if (r.sort) lines.push(['wait', 'The index order does not give created_at order here, so the matching rows are sorted before LIMIT applies.']);
+      else if (q.order) lines.push(['ok', 'Rows come out already in created_at order, so LIMIT can stop early.']);
+    }
+    if (r.mode !== 'full') lines.push(r.heap ? ['wait', r.heap + ' table visit' + (r.heap > 1 ? 's' : '') + ' to fetch the rest of each row.'] : ['ok', 'No table visits: an index-only scan, because every column the query needs is in the index.']);
+    return lines;
+  }
+  const list = el('div', { class: 'ixlist' }), verd = el('ul', { class: 'log', style: 'color:var(--ink);list-style:none;padding:0' });
+  const qbox = el('div', { class: 'qlist' });
+  function render() {
+    const ix = IX[ixKey], q = Q[qi], r = evaluate(ix, q);
+    list.replaceChildren(...r.S.map((row, i) => {
+      const key = ix.cols.map(c => (c === 'city' ? row.city : row.date)).join(' · ');
+      const read = r.mode !== 'full' && r.read.has(i);
+      return el('div', { class: 'ix' + (r.match.has(i) ? ' match' : read ? ' read' : '') + (read ? ' inrange' : '') },
+        el('span', { class: 'br' }),
+        el('div', { class: 'e' }, el('span', null, key), el('span', null, ix.inc ? 'total ' + fmt(row.total) : '→ row')));
+    }));
+    verd.replaceChildren(...verdict(ix, q, r).map(([k, t]) => el('li', { style: 'margin:6px 0' }, el('span', { class: 'chip ' + k }, k === 'ok' ? 'Good' : k === 'bad' ? 'Problem' : 'Cost'), ' ', t)));
+    Array.from(qbox.children).forEach((b, k) => b.setAttribute('aria-pressed', String(k === qi)));
+  }
+  Q.forEach((q, k) => qbox.append(el('button', { type: 'button', class: 'qbtn', 'aria-pressed': 'false', onclick: () => { qi = k; render(); } }, q.sql)));
+  host.append(
+    el('h3', null, 'Index'),
+    seg(Object.entries(IX).map(([k, v]) => [k, k === 'cdi' ? '(city, created_at) + INCLUDE' : v.label]), ixKey, v => { ixKey = v; render(); }, 'Index'),
+    el('h3', null, 'Query on orders'),
+    qbox,
+    el('div', { class: 'grid2 stack', style: 'margin-top:12px' },
+      el('div', null, el('h4', null, 'Index entries, in index order'), list,
+        el('p', { class: 'sub', style: 'margin-top:6px' }, 'Pink: rows the query wants. Grey bar: entries the scan reads.')),
+      el('div', null, el('h4', null, 'What the database does'), verd)));
+  render();
+});
+
+widget('volcano', () => {
+  const host = $('#vol-w');
+  const ROWS = [[1, 'Asha', 'Mumbai', 500], [2, 'Rahul', 'Pune', 1200], [3, 'Priya', 'Delhi', 800], [4, 'Vikram', 'Pune', 300], [5, 'Neha', 'Pune', 2500], [6, 'Arjun', 'Chennai', 900], [7, 'Kavya', 'Pune', 1800], [8, 'Rohan', 'Pune', 4100], [9, 'Sneha', 'Delhi', 5200], [10, 'Aditya', 'Pune', 700]]
+    .map(([id, name, city, spend]) => ({ id, name, city, spend }));
+  const MODES = {
+    none: { sql: "SELECT * FROM customers WHERE city = 'Pune' LIMIT 2;", nodes: ['Limit 2', 'Filter: city = Pune', 'Seq Scan on customers'] },
+    sort: { sql: "SELECT * FROM customers WHERE city = 'Pune'\nORDER BY spend DESC LIMIT 2;", nodes: ['Limit 2', 'Sort by spend DESC', 'Filter: city = Pune', 'Seq Scan on customers'] },
+    index: { sql: "-- same query, with an index on spend\nORDER BY spend DESC LIMIT 2;", nodes: ['Limit 2', 'Filter: city = Pune', 'Index Scan on spend, high to low'] },
+  };
+  function gen(mode) {
+    const st = [], res = [];
+    let read = 0, passed = 0, rejected = 0, held = 0;
+    const N = MODES[mode].nodes.length, filt = N - 2;
+    const order = mode === 'index' ? ROWS.slice().sort((a, b) => b.spend - a.spend) : ROWS;
+    const push = (act, flow) => st.push({ act, flow, read, passed, rejected, held, res: res.slice() });
+    push(0, 'Limit asks the node below it for a row; each node asks its own child in turn.');
+    if (mode === 'sort') {
+      for (const r of order) {
+        read++;
+        if (r.city === 'Pune') { passed++; held++; push(1, 'Scan reads ' + r.name + ' (Pune). Filter passes it up; Sort keeps it and asks for more.'); }
+        else { rejected++; push(filt, 'Scan reads ' + r.name + ' (' + r.city + '). Filter drops it.'); }
+      }
+      const sorted = order.filter(r => r.city === 'Pune').sort((a, b) => b.spend - a.spend);
+      push(1, 'The scan has no more rows. Only now can Sort order its ' + held + ' rows by spend.');
+      res.push(sorted[0]);
+      push(0, 'Sort returns ' + sorted[0].name + ' (' + fmt(sorted[0].spend) + ') and Limit passes it up.');
+      res.push(sorted[1]);
+      push(0, 'Sort returns ' + sorted[1].name + ' (' + fmt(sorted[1].spend) + '). Limit has 2 rows and stops. All 10 rows were read to return 2.');
+    } else {
+      for (const r of order) {
+        read++;
+        const sp = mode === 'index' ? ', ' + fmt(r.spend) : '';
+        if (r.city === 'Pune') {
+          passed++;
+          res.push(r);
+          if (res.length === 2) {
+            push(0, 'Scan reads ' + r.name + ' (Pune' + sp + '). Limit now has 2 rows and stops asking: ' + (10 - read) + ' rows are never read' + (mode === 'index' ? ', and nothing had to be sorted.' : '.'));
+            break;
+          }
+          push(0, 'Scan reads ' + r.name + ' (Pune' + sp + '). Filter passes it and Limit returns it immediately.');
+        } else {
+          rejected++;
+          push(filt, 'Scan reads ' + r.name + ' (' + r.city + sp + '). Filter drops it and asks for the next row.');
+        }
+      }
+    }
+    return st;
+  }
+  let mode = 'sort', steps = gen(mode);
+  const sqlBox = el('pre'), tree = el('div', { class: 'vol' }), flow = el('p', { class: 'out', 'aria-live': 'polite' });
+  const meter = el('div', { class: 'rowsread', 'aria-hidden': 'true' }), mtxt = el('div', { class: 'meter' }), resTxt = el('div', { class: 'meter' });
+  function stateText(k, s) {
+    const N = MODES[mode].nodes.length;
+    if (k === 0) return 'returned ' + s.res.length + ' of 2';
+    if (k === N - 1) return 'read ' + s.read + ' of 10';
+    if (k === N - 2) return 'passed ' + s.passed + ', dropped ' + s.rejected;
+    return 'holding ' + s.held + ' rows';
+  }
+  function render(i) {
+    const s = steps[i];
+    sqlBox.textContent = MODES[mode].sql;
+    tree.replaceChildren(...MODES[mode].nodes.map((n, k) => el('div', { class: 'vn' + (k === s.act ? ' act' : ''), style: 'margin-left:' + k * 12 + 'px' }, el('b', null, n), el('span', { class: 'st' }, stateText(k, s)))));
+    flow.textContent = s.flow;
+    meter.replaceChildren(...Array.from({ length: 10 }, (_, k) => el('span', { class: k < s.read ? 'r' : '' })));
+    mtxt.replaceChildren('Rows read from the table: ', el('b', null, s.read + ' of 10'));
+    resTxt.replaceChildren('Result: ', s.res.length ? s.res.map(r => r.name + ' (' + fmt(r.spend) + ')').join(', ') : '(nothing yet)');
+  }
+  host.append(
+    seg([['none', 'No ORDER BY'], ['sort', 'ORDER BY, no index'], ['index', 'ORDER BY with an index']], mode, v => { mode = v; steps = gen(v); st.go(0); }, 'Query'),
+    sqlBox, tree, flow, meter, mtxt, resTxt);
+  const st = stepper(host, { count: () => steps.length, ms: 1100, start: 0, render });
+});
+
+widget('paging', () => {
+  const host = $('#pg-w');
+  const r = el('input', { type: 'range', min: 1, max: 5000, value: 500, id: 'pg-r' });
+  const lab = el('div', { class: 'big num' });
+  const bars = el('div', { class: 'bars', style: 'margin:10px 0' });
+  const sqlO = el('pre'), sqlK = el('pre');
+  function render() {
+    const p = +r.value, off = (p - 1) * 20, readO = off + 20;
+    lab.textContent = 'Page ' + fmt(p);
+    bars.replaceChildren(
+      el('div', { class: 'bar' }, el('span', null, 'OFFSET'), el('span', { class: 't', style: 'width:100%' }), el('span', { class: 'v' }, fmt(readO))),
+      el('div', { class: 'bar sel' }, el('span', null, 'Keyset'), el('span', { class: 't', style: 'width:' + Math.max(0.6, 20 / readO * 100).toFixed(2) + '%' }), el('span', { class: 'v' }, '20')));
+    sqlO.textContent = '-- OFFSET: reads ' + fmt(readO) + ' rows, returns 20\nSELECT * FROM orders\nORDER BY created_at DESC, id DESC\nLIMIT 20 OFFSET ' + off + ';';
+    sqlK.textContent = "-- Keyset: one index seek, reads 20 rows\nSELECT * FROM orders\nWHERE (created_at, id) <\n      ('2026-03-02 10:15', 88231)\nORDER BY created_at DESC, id DESC\nLIMIT 20;";
+  }
+  r.addEventListener('input', render);
+  host.append(
+    el('h3', null, 'Pagination: OFFSET or keyset'),
+    el('p', { class: 'sub' }, 'Rows the database reads to return one page of 20, with an index on (created_at, id).'),
+    el('label', { for: 'pg-r' }, 'Page number'), lab, r, bars, sqlO, sqlK);
+  render();
+});
+
+widget('mvcc', () => {
+  const host = $('#mvcc-w');
+  let S, vacMsg = '';
+  const mk = () => ({ inTx: false, xid: null, snap: null, wait: null, failed: false, msg: '' });
+  const money = c => fmt(c / 100, 2);
+  const log = t => { S.log.push(t); if (S.log.length > 6) S.log.shift(); };
+  function fresh(iso) {
+    S = { iso, next: 671, ctr: 1, status: { 670: 'committed' }, vers: [{ ctid: 1, xmin: 670, xmax: null, bal: 150000 }], log: [], ses: { A: mk(), B: mk() } };
+    vacMsg = '';
+  }
+  const running = () => Object.keys(S.status).map(Number).filter(x => S.status[x] === 'running');
+  function takeSnap() { const xip = running(), xmax = S.next; return { xmin: xip.length ? Math.min(...xip) : xmax, xmax, xip }; }
+  const snapText = s => s.xmin + ':' + s.xmax + ':' + s.xip.join(',');
+  function snapFor(ss) {
+    if (S.iso === 'rr' && ss.inTx) { if (!ss.snap) ss.snap = takeSnap(); return ss.snap; }
+    return takeSnap();
+  }
+  const viewSnap = ss => (S.iso === 'rr' && ss.inTx && ss.snap ? ss.snap : takeSnap());
+  const done = (x, sn) => S.status[x] === 'committed' && x < sn.xmax && !sn.xip.includes(x);
+  function visible(v, ss, sn) {
+    const me = ss.xid;
+    if (!(v.xmin === me || done(v.xmin, sn))) return false;
+    if (v.xmax == null) return true;
+    if (v.xmax === me) return false;
+    if (S.status[v.xmax] === 'aborted') return true;
+    return !done(v.xmax, sn);
+  }
+  const seen = (ss, sn) => S.vers.find(v => visible(v, ss, sn));
+  const latest = () => S.vers.filter(v => S.status[v.xmin] !== 'aborted' && (v.xmax == null || S.status[v.xmax] === 'aborted')).pop();
+
+  function begin(n) { Object.assign(S.ses[n], mk(), { inTx: true, msg: 'BEGIN' }); log(n + ': BEGIN.'); }
+  function read(n) {
+    const ss = S.ses[n], sn = snapFor(ss), v = seen(ss, sn);
+    ss.msg = 'balance = ' + money(v.bal) + ' (version (0,' + v.ctid + '), snapshot ' + snapText(sn) + ')';
+    log(n + ': SELECT sees ' + money(v.bal) + '.');
+  }
+  function apply(n, v, pre) {
+    const ss = S.ses[n];
+    if (ss.xid == null) { ss.xid = S.next++; S.status[ss.xid] = 'running'; }
+    v.xmax = ss.xid;
+    const nv = { ctid: ++S.ctr, xmin: ss.xid, xmax: null, bal: v.bal + 10000 };
+    S.vers.push(nv);
+    ss.msg = (pre || '') + 'UPDATE 1: ' + money(v.bal) + ' → ' + money(nv.bal) + ' in new version (0,' + nv.ctid + '), not committed yet.';
+    log(n + ' (transaction ' + ss.xid + '): UPDATE writes version (0,' + nv.ctid + ').');
+  }
+  function fail(n) {
+    const ss = S.ses[n];
+    ss.failed = true;
+    ss.msg = 'ERROR: could not serialize access due to concurrent update. Roll back and retry.';
+    log(n + ': serialisation failure.');
+  }
+  function update(n) {
+    const ss = S.ses[n], sn = snapFor(ss), v = seen(ss, sn);
+    if (v.xmax != null && v.xmax !== ss.xid && S.status[v.xmax] !== 'aborted') {
+      if (S.status[v.xmax] === 'running') {
+        ss.wait = v.xmax;
+        ss.msg = 'UPDATE is waiting: transaction ' + v.xmax + ' holds this row\'s lock.';
+        log(n + ': UPDATE waits for transaction ' + v.xmax + '.');
+        return;
+      }
+      fail(n);
+      return;
+    }
+    apply(n, v);
+  }
+  function wake(x) {
+    for (const n of ['A', 'B']) {
+      const ss = S.ses[n];
+      if (ss.wait !== x) continue;
+      ss.wait = null;
+      if (S.status[x] === 'aborted') apply(n, latest(), 'Lock granted: the other transaction rolled back. ');
+      else if (S.iso === 'rc') apply(n, latest(), 'Lock granted. Read committed re-reads the newest committed version and updates that one. ');
+      else fail(n);
+    }
+  }
+  function commit(n) {
+    const ss = S.ses[n];
+    if (ss.failed) { rollback(n, true); return; }
+    const x = ss.xid;
+    if (x != null) S.status[x] = 'committed';
+    Object.assign(ss, mk());
+    ss.msg = x != null ? 'COMMIT: transaction ' + x + ' is committed.' : 'COMMIT (read-only, so it never needed a transaction id).';
+    log(n + ': COMMIT' + (x != null ? ' of transaction ' + x : '') + '.');
+    if (x != null) wake(x);
+  }
+  function rollback(n, fromCommit) {
+    const ss = S.ses[n], x = ss.xid;
+    if (x != null) S.status[x] = 'aborted';
+    Object.assign(ss, mk());
+    ss.msg = (fromCommit ? 'The transaction had failed, so COMMIT rolls it back.' : 'ROLLBACK.') + (x != null ? ' Its new version is dead and will never be visible.' : '');
+    log(n + ': ROLLBACK.');
+    if (x != null) wake(x);
+  }
+  function vacuum() {
+    const hs = [];
+    for (const ss of Object.values(S.ses)) {
+      if (!ss.inTx) continue;
+      if (ss.xid != null) hs.push(ss.xid);
+      if (ss.snap) hs.push(ss.snap.xmin);
+    }
+    const horizon = hs.length ? Math.min(...hs) : S.next;
+    const keep = [], gone = [], held = [];
+    for (const v of S.vers) {
+      const deadIns = S.status[v.xmin] === 'aborted';
+      const replaced = v.xmax != null && S.status[v.xmax] === 'committed';
+      if (deadIns || (replaced && v.xmax < horizon)) gone.push(v);
+      else { keep.push(v); if (replaced) held.push(v); }
+    }
+    S.vers = keep;
+    vacMsg = (gone.length ? 'VACUUM removed ' + gone.map(v => '(0,' + v.ctid + ')').join(', ') + '.' : 'VACUUM found nothing to remove.') +
+      (held.length ? ' Version (0,' + held[0].ctid + ') is old, but a running transaction\'s snapshot may still need it, so it stays. This is how long transactions cause bloat.' : '');
+    log('VACUUM: removed ' + gone.length + ', kept ' + keep.length + '.');
+  }
+  function scenario(iso) { fresh(iso); begin('A'); update('A'); begin('B'); read('B'); }
+
+  const UI = {};
+  const act = f => { f(); vacMsgEl.textContent = vacMsg; render(); };
+  function sessBox(n) {
+    const state = el('span', { class: 'chip' });
+    const b = {
+      begin: btn('BEGIN', () => act(() => { vacMsg = ''; begin(n); })),
+      read: btn('SELECT balance', () => act(() => { vacMsg = ''; read(n); })),
+      upd: btn('UPDATE +100', () => act(() => { vacMsg = ''; update(n); }), 'pri'),
+      commit: btn('COMMIT', () => act(() => { vacMsg = ''; commit(n); })),
+      rb: btn('ROLLBACK', () => act(() => { vacMsg = ''; rollback(n); })),
+    };
+    const msg = el('p', { class: 'msg', 'aria-live': 'polite' });
+    UI[n] = Object.assign({ state, msg }, b);
+    return el('div', { class: 'sess' }, el('h3', null, 'Session ' + n, state), el('div', { class: 'btns' }, b.begin, b.read, b.upd, b.commit, b.rb), msg);
+  }
+  const tbody = el('tbody'), logEl = el('ol', { class: 'log' }), vacMsgEl = el('p', { class: 'out', 'aria-live': 'polite' });
+  const xidCell = x => el('span', null, String(x), S.status[x] === 'running' ? el('span', { class: 'chip wait', style: 'margin-left:4px' }, 'running') : S.status[x] === 'aborted' ? el('span', { class: 'chip bad', style: 'margin-left:4px' }, 'aborted') : null);
+  function render() {
+    for (const n of ['A', 'B']) {
+      const ss = S.ses[n], u = UI[n];
+      u.state.className = 'chip ' + (ss.wait ? 'wait' : ss.failed ? 'bad' : ss.inTx ? 'ok' : '');
+      u.state.textContent = ss.wait ? 'waiting' : ss.failed ? 'failed' : ss.inTx ? (ss.xid != null ? 'transaction ' + ss.xid : 'in a transaction') : 'idle';
+      u.begin.disabled = ss.inTx;
+      u.read.disabled = !!ss.wait || ss.failed;
+      u.upd.disabled = !ss.inTx || !!ss.wait || ss.failed;
+      u.commit.disabled = !ss.inTx || !!ss.wait;
+      u.rb.disabled = !ss.inTx || !!ss.wait;
+      u.msg.textContent = ss.msg;
+    }
+    tbody.replaceChildren(...S.vers.map(v => {
+      const who = ['A', 'B'].filter(n => visible(v, S.ses[n], viewSnap(S.ses[n])));
+      return el('tr', null, el('td', null, '(0,' + v.ctid + ')'), el('td', null, xidCell(v.xmin)), el('td', null, v.xmax == null ? '—' : xidCell(v.xmax)),
+        el('td', { class: 'num' }, money(v.bal)),
+        el('td', null, who.length ? who.map(n => el('span', { class: 'chip ok', style: 'margin-right:4px' }, n)) : el('span', { class: 'muted' }, 'no one')));
+    }));
+    logEl.replaceChildren(...S.log.map(t => el('li', null, t)));
+  }
+  const isoSeg = seg([['rc', 'Read committed'], ['rr', 'Repeatable read']], 'rc', v => { scenario(v); vacMsgEl.textContent = ''; render(); }, 'Isolation level');
+  host.append(isoSeg,
+    el('div', { class: 'grid2 stack' }, sessBox('A'), sessBox('B')),
+    el('h3', { style: 'margin-top:14px' }, 'Versions of account 1 in the table'),
+    el('div', { class: 'scrollx' }, el('table', { class: 'vers' }, el('thead', null, el('tr', null, el('th', null, 'Version'), el('th', null, 'xmin'), el('th', null, 'xmax'), el('th', null, 'Balance'), el('th', null, 'Seen by'))), tbody)),
+    el('div', { class: 'row', style: 'margin-top:10px' }, btn('VACUUM', () => act(vacuum)), btn('Reset', () => { scenario(S.iso); vacMsgEl.textContent = ''; render(); })),
+    vacMsgEl,
+    el('p', { class: 'sub' }, 'Try: COMMIT in A, then SELECT in B. Read committed now shows 1,600.00; Repeatable read still shows 1,500.00. Or press UPDATE in B before A commits and watch it wait.'),
+    el('h4', null, 'What happened'), logEl);
+  scenario('rc');
+  render();
+});
+
+widget('isolation', () => {
+  const host = $('#iso-w');
+  const LV = [['ru', 'Read uncommitted'], ['rc', 'Read committed'], ['rr', 'Repeatable read'], ['ser', 'Serializable']];
+  const AN = [
+    { id: 'dirty', name: 'Dirty read', steps: [['T1', 'UPDATE accounts SET balance = 0 WHERE id = 1'], ['T2', 'SELECT balance FROM accounts WHERE id = 1'], ['T1', 'ROLLBACK']], bad: 'T2 read 0, a value that was never committed.', good: 'T2 reads 1,500: uncommitted changes are invisible.' },
+    { id: 'nrr', name: 'Non-repeatable read', steps: [['T1', 'SELECT balance … → 1,500'], ['T2', 'UPDATE … SET balance = 1600; COMMIT'], ['T1', 'SELECT balance … again']], bad: 'T1 now gets 1,600: the same query returned a different value.', good: 'T1 still gets 1,500.' },
+    { id: 'phantom', name: 'Phantom read', steps: [['T1', "SELECT count(*) … WHERE city = 'Pune' → 416"], ['T2', 'INSERT a Pune customer; COMMIT'], ['T1', 'the same count again']], bad: 'T1 now counts 417: a new row appeared.', good: 'T1 still counts 416.' },
+    { id: 'lost', name: 'Lost update', steps: [['T1', 'SELECT stock → 10'], ['T2', 'SELECT stock → 10'], ['T1', 'UPDATE … SET stock = 9; COMMIT'], ['T2', 'UPDATE … SET stock = 9; COMMIT']], bad: 'Two items sold, but the stock fell by only one.', good: 'The second writer cannot overwrite the first.' },
+    { id: 'skew', name: 'Write skew', steps: [['T1', 'SELECT count(*) FROM doctors WHERE on_call → 2'], ['T2', 'the same → 2'], ['T1', "UPDATE doctors SET on_call = false WHERE name = 'Alice'; COMMIT"], ['T2', "UPDATE doctors SET on_call = false WHERE name = 'Bob'; COMMIT"]], bad: 'Nobody is on call, although each transaction checked that a doctor would remain.', good: 'One transaction is aborted, so a doctor stays on call.' },
+  ];
+  const Y = t => ['yes', t || ''], P = t => ['no', t || ''];
+  const RMW = 'When the app reads, computes and writes back. SET stock = stock - 1 is safe: the UPDATE re-reads the newest row.';
+  const M = {
+    pg: {
+      name: 'PostgreSQL', def: 'rc',
+      ru: { dirty: P('Postgres runs Read uncommitted as Read committed.'), nrr: Y(), phantom: Y(), lost: Y(RMW), skew: Y() },
+      rc: { dirty: P(), nrr: Y('Each statement takes a new snapshot.'), phantom: Y(), lost: Y(RMW), skew: Y() },
+      rr: { dirty: P(), nrr: P('One snapshot for the whole transaction.'), phantom: P('Stricter than the SQL standard requires: the snapshot hides new rows too.'), lost: P('The second writer gets "could not serialize access due to concurrent update" and must retry.'), skew: Y('Both read the same snapshot and update different rows, so nothing conflicts.') },
+      ser: { dirty: P(), nrr: P(), phantom: P(), lost: P('One transaction fails with a serialisation error (40001); retry it.'), skew: P('Serializable snapshot isolation tracks what each transaction read and aborts one of them.') },
+    },
+    my: {
+      name: 'MySQL (InnoDB)', def: 'rr',
+      ru: { dirty: Y('Reads can see changes that are not committed.'), nrr: Y(), phantom: Y(), lost: Y(), skew: Y() },
+      rc: { dirty: P(), nrr: Y('Each SELECT takes a new snapshot.'), phantom: Y(), lost: Y(), skew: Y() },
+      rr: { dirty: P(), nrr: P('Plain SELECTs reuse the snapshot from the first read.'), phantom: P('Plain SELECTs use the snapshot; locking reads take next-key (gap) locks.'), lost: Y('InnoDB does not detect it: an UPDATE writes over the newest committed row. Use SELECT … FOR UPDATE or a version check.'), skew: Y() },
+      ser: { dirty: P(), nrr: P(), phantom: P(), lost: P('Plain SELECTs in a transaction take shared locks, so the two writers block each other and one is aborted as a deadlock.'), skew: P('Shared locks on the rows read make the transactions conflict. Expect more waiting and deadlocks.') },
+    },
+  };
+  let db = 'pg', lv = 'rc', an = 'nrr';
+  const lvName = k => LV.find(x => x[0] === k)[1];
+  const def = el('p', { class: 'sub' }), list = el('div', { class: 'alist' }), tl = el('div', { class: 'tl', 'aria-live': 'polite' });
+  const lvSeg = seg(LV, lv, v => { lv = v; render(); }, 'Isolation level');
+  const dbSeg = seg([['pg', 'PostgreSQL'], ['my', 'MySQL (InnoDB)']], db, v => { db = v; lv = M[v].def; lvSeg.set(lv); render(); }, 'Database');
+  function render() {
+    const m = M[db];
+    def.textContent = 'Default in ' + m.name + ': ' + lvName(m.def) + '.';
+    list.replaceChildren(...AN.map(a => {
+      const [p, note] = m[lv][a.id];
+      return el('button', { type: 'button', class: 'an', 'aria-pressed': String(a.id === an), onclick: () => { an = a.id; render(); } },
+        el('span', null, a.name), el('span', { class: 'chip ' + (p === 'yes' ? 'bad' : 'ok') }, p === 'yes' ? 'Possible' : 'Prevented'),
+        note ? el('span', { class: 'nt' }, note) : null);
+    }));
+    const a = AN.find(x => x.id === an), [p, note] = m[lv][an];
+    tl.replaceChildren(el('h4', null, a.name + ' under ' + lvName(lv)),
+      ...a.steps.map(([w, t]) => el('div', { class: 's' }, el('span', { class: 'who ' + w.toLowerCase() }, w), el('span', { class: 'mono', style: 'font-size:13.5px;overflow-wrap:anywhere' }, t))),
+      el('div', { class: 's end' + (p === 'yes' ? '' : ' ok') }, el('span'), el('span', null, p === 'yes' ? 'Possible: ' + a.bad : 'Prevented: ' + (note || a.good))));
+  }
+  host.append(dbSeg, lvSeg, def, el('div', { class: 'grid2 stack' }, list, tl));
+  render();
+});
+
+widget('lostupdate', () => {
+  const host = $('#lu-w');
+  const LU = {
+    naive: {
+      steps: [
+        ['T1', 'SELECT stock FROM items WHERE id = 1', 10, 'reads 10'],
+        ['T2', 'SELECT stock FROM items WHERE id = 1', 10, 'reads 10'],
+        ['T1', 'UPDATE items SET stock = 9 WHERE id = 1', 9, 'writes 10 − 1'],
+        ['T1', 'COMMIT', 9, ''],
+        ['T2', 'UPDATE items SET stock = 9 WHERE id = 1', 9, 'writes 10 − 1 from its stale read'],
+        ['T2', 'COMMIT', 9, ''],
+      ],
+      end: ['bad', 'Two items were sold but the stock fell by one: T1\'s update was lost. Read committed does not stop this.'],
+    },
+    atomic: {
+      steps: [
+        ['T1', 'UPDATE items SET stock = stock - 1 WHERE id = 1 AND stock > 0', 9, '1 row updated; T1 now holds the row lock'],
+        ['T2', 'UPDATE items SET stock = stock - 1 WHERE id = 1 AND stock > 0', 9, 'waits for T1\'s row lock'],
+        ['T1', 'COMMIT', 9, 'the lock is released'],
+        ['T2', '(the UPDATE continues)', 8, 're-reads the newest row, 9, and subtracts one'],
+        ['T2', 'COMMIT', 8, ''],
+      ],
+      end: ['ok', 'Stock is 8. The read and the write happen in one statement. If the row count is 0, the item was sold out.'],
+    },
+    lock: {
+      steps: [
+        ['T1', 'SELECT stock FROM items WHERE id = 1 FOR UPDATE', 10, 'reads 10 and locks the row'],
+        ['T2', 'SELECT stock FROM items WHERE id = 1 FOR UPDATE', 10, 'waits for T1\'s lock'],
+        ['T1', 'UPDATE items SET stock = 9 WHERE id = 1', 9, ''],
+        ['T1', 'COMMIT', 9, 'the lock is released'],
+        ['T2', '(the SELECT continues)', 9, 'gets the lock and reads 9'],
+        ['T2', 'UPDATE items SET stock = 8 WHERE id = 1', 8, ''],
+        ['T2', 'COMMIT', 8, ''],
+      ],
+      end: ['ok', 'Stock is 8. The lock is held while the app decides, so keep that short. NOWAIT fails instead of waiting; SKIP LOCKED skips rows that are locked.'],
+    },
+    version: {
+      steps: [
+        ['T1', 'SELECT stock, version FROM items WHERE id = 1', 10, 'reads 10, version 7', 7],
+        ['T2', 'SELECT stock, version FROM items WHERE id = 1', 10, 'reads 10, version 7', 7],
+        ['T1', 'UPDATE items SET stock = 9, version = 8 WHERE id = 1 AND version = 7', 9, '1 row updated', 8],
+        ['T1', 'COMMIT', 9, '', 8],
+        ['T2', 'UPDATE items SET stock = 9, version = 8 WHERE id = 1 AND version = 7', 9, '0 rows updated: someone changed the row', 8],
+        ['T2', 'retry: SELECT stock, version …', 9, 'reads 9, version 8', 8],
+        ['T2', 'UPDATE items SET stock = 8, version = 9 WHERE id = 1 AND version = 8', 8, '1 row updated', 9],
+        ['T2', 'COMMIT', 8, '', 9],
+      ],
+      end: ['ok', 'Stock is 8. No lock is held between the read and the write; the loser retries. JPA @Version does this and throws OptimisticLockException.'],
+    },
+  };
+  let k = 'naive';
+  const stockEl = el('div', { class: 'big num' }), tl = el('div', { class: 'tl' }), verdict = el('p', { class: 'out', 'aria-live': 'polite' });
+  function render(i) {
+    const S = LU[k].steps, s = S[i];
+    stockEl.textContent = 'stock = ' + s[2] + (s[4] != null ? ', version ' + s[4] : '');
+    tl.replaceChildren(...S.map(([w, sql, , note], j) => el('div', { class: 's' + (j === i ? ' cur' : ''), style: j > i ? 'opacity:.35' : null },
+      el('span', { class: 'who ' + w.toLowerCase() }, w),
+      el('span', null, el('span', { class: 'mono', style: 'font-size:13.5px;overflow-wrap:anywhere' }, sql), note ? el('span', { class: 'muted', style: 'display:block;font-size:14px' }, note) : null))));
+    const last = i === S.length - 1, [kind, text] = LU[k].end;
+    verdict.replaceChildren(last ? el('span', { class: 'chip ' + kind }, kind === 'ok' ? 'Correct' : 'Lost update') : '', last ? ' ' + text : 'The stock starts at 10 and two customers buy one each, so it should end at 8.');
+  }
+  host.append(
+    seg([['naive', 'Read, then write'], ['atomic', 'Atomic UPDATE'], ['lock', 'SELECT … FOR UPDATE'], ['version', 'Version check']], k, v => { k = v; st.go(0); }, 'Strategy'),
+    el('div', { class: 'sub', style: 'margin:0' }, 'Value in the row after each step'), stockEl, tl, verdict);
+  const st = stepper(host, { count: () => LU[k].steps.length, ms: 1600, start: 0, render });
+});
+
+widget('deadlock', () => {
+  const host = $('#dl-w');
+  const BAD = [
+    { h: {}, w: {}, t: 'Both transfers begin.' },
+    { h: { 1: 'A' }, w: {}, t: 'A: UPDATE accounts SET balance = balance - 100 WHERE id = 1. A locks row 1.' },
+    { h: { 1: 'A', 2: 'B' }, w: {}, t: 'B: UPDATE … - 50 WHERE id = 2. B locks row 2.' },
+    { h: { 1: 'A', 2: 'B' }, w: { A: 2 }, t: 'A: UPDATE … + 100 WHERE id = 2. Row 2 is locked by B, so A waits.' },
+    { h: { 1: 'A', 2: 'B' }, w: { A: 2, B: 1 }, cyc: true, t: 'B: UPDATE … + 50 WHERE id = 1. Row 1 is locked by A, so B waits. A waits for B and B waits for A: a cycle.' },
+    { h: { 1: 'A', 2: 'A' }, w: {}, dead: 'B', t: 'One second after B starts waiting (deadlock_timeout), B checks the wait-for graph, finds the cycle and aborts itself with "deadlock detected" (40P01). Its lock on row 2 is released and A gets it.' },
+    { h: {}, w: {}, dead: 'B', t: 'A commits. The application must retry B.' },
+  ];
+  const GOOD = [
+    { h: {}, w: {}, t: 'Both transfers begin. The rule: always update the lower account id first.' },
+    { h: { 1: 'A' }, w: {}, t: 'A: UPDATE … WHERE id = 1. A locks row 1.' },
+    { h: { 1: 'A' }, w: { B: 1 }, t: 'B also starts with row 1, the lower id, so it waits for A while holding nothing.' },
+    { h: { 1: 'A', 2: 'A' }, w: { B: 1 }, t: 'A: UPDATE … WHERE id = 2. Row 2 is free.' },
+    { h: { 1: 'B' }, w: {}, t: 'A commits and releases both locks. B gets row 1.' },
+    { h: { 1: 'B', 2: 'B' }, w: {}, t: 'B updates row 2 and commits. There was waiting, but a cycle was impossible.' },
+  ];
+  let k = 'bad';
+  const steps = () => (k === 'bad' ? BAD : GOOD);
+  const svg = sv('svg', { viewBox: '0 0 340 205', class: 'dl', role: 'img', 'aria-label': 'Locks held and waited for by transactions A and B' });
+  const txt = el('p', { class: 'out', 'aria-live': 'polite' }), locks = el('p', { class: 'sub' });
+  const ROW = { 1: [80, 33], 2: [260, 33] }, TX = { A: [80, 165], B: [260, 165] };
+  function render(i) {
+    const s = steps()[i];
+    svg.replaceChildren();
+    const defs = sv('defs');
+    for (const [id, cls] of [['dl-a', 'ah'], ['dl-m', 'ahm']]) {
+      const m = sv('marker', { id, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' });
+      m.append(sv('path', { d: 'M0,0 L10,5 L0,10 z', class: cls }));
+      defs.append(m);
+    }
+    svg.append(defs);
+    for (const r of [1, 2]) {
+      const [x, y] = ROW[r];
+      svg.append(sv('rect', { class: 'rowbox', x: x - 58, y: y - 19, width: 116, height: 38, rx: 8 }));
+      svg.append(sv('text', { x, y: y + 5, 'text-anchor': 'middle' }, 'Account ' + r));
+    }
+    for (const r in s.h) {
+      const [x1, y1] = ROW[r], [x2, y2] = TX[s.h[r]];
+      svg.append(sv('line', { class: 'hold', x1, y1: y1 + 19, x2, y2: y2 - 25 }));
+    }
+    for (const t in s.w) {
+      const [x1, y1] = TX[t], [x2, y2] = ROW[s.w[t]];
+      svg.append(sv('line', { class: 'waitl' + (s.cyc ? ' cyc' : ''), x1, y1: y1 - 25, x2, y2: y2 + 21, 'marker-end': s.cyc ? 'url(#dl-m)' : 'url(#dl-a)' }));
+    }
+    if (s.cyc) svg.append(sv('text', { x: 170, y: 134, 'text-anchor': 'middle', class: 'cyct' }, 'cycle'));
+    for (const t of ['A', 'B']) {
+      const [x, y] = TX[t];
+      svg.append(sv('circle', { class: 'tx' + (s.dead === t ? ' dead' : ''), cx: x, cy: y, r: 24 }));
+      svg.append(sv('text', { x, y: y + 5, 'text-anchor': 'middle', 'font-weight': 700 }, t));
+      if (s.dead === t) svg.append(sv('text', { x, y: y + 40, 'text-anchor': 'middle' }, 'aborted'));
+    }
+    txt.textContent = s.t;
+    const parts = [1, 2].map(r => 'Row ' + r + ': ' + (s.h[r] ? 'held by ' + s.h[r] : 'free') + Object.keys(s.w).filter(t => s.w[t] === r).map(t => ', ' + t + ' waiting').join(''));
+    locks.textContent = parts.join(' · ') + '. Solid line: holds the lock. Dashed arrow: waiting for it.';
+  }
+  host.append(
+    seg([['bad', 'Each locks its source account first'], ['good', 'Both lock the lower id first']], k, v => { k = v; st.go(0); }, 'Locking order'),
+    el('div', { style: 'max-width:420px;margin:0 auto' }, svg), txt, locks);
+  const st = stepper(host, { count: () => steps().length, ms: 2200, start: 0, render });
+});
+
+widget('wal', () => {
+  const host = $('#wal-w');
+  const PG = 8192, START = 0x0D17D348, LSN0 = 0x0D17CDC8;
+  const lsn = n => '0/' + n.toString(16).toUpperCase().padStart(8, '0');
+  const money = c => fmt(c / 100, 2);
+  let S;
+  function fresh() {
+    S = {
+      pos: START, wal: [], flushed: 0, redo: START, fpiDone: false, next: 671, cur: null, crashed: false, replay: [], msg: '',
+      status: { 670: 'committed' },
+      mem: { vers: [{ xmin: 670, val: 150000 }], lsn: LSN0, dirty: false },
+      disk: { vers: [{ xmin: 670, val: 150000 }], lsn: LSN0 },
+    };
+  }
+  function place(size) {
+    let start = S.pos;
+    if (start % PG === 0) start += 24;
+    let end = start + size;
+    for (let p = Math.floor(start / PG) + 1; p * PG < end; p++) end += 24;
+    return { start, end: (end + 7) & ~7 };
+  }
+  function add(rec) { const p = place(rec.size); rec.start = p.start; rec.end = p.end; S.pos = p.end; S.wal.push(rec); return rec; }
+  const visVal = vers => { let v = null; for (const x of vers) if (S.status[x.xmin] === 'committed') v = x; return v; };
+  function update() {
+    if (S.cur == null) { S.cur = S.next++; S.status[S.cur] = 'running'; }
+    let base = null;
+    for (const x of S.mem.vers) if (S.status[x.xmin] === 'committed' || x.xmin === S.cur) base = x;
+    const ver = { xmin: S.cur, val: base.val + 10000 };
+    S.mem.vers.push(ver);
+    const n = S.mem.vers.length, hole = (PG - 56 * n) - (24 + 4 * n);
+    const fpi = !S.fpiDone;
+    S.fpiDone = true;
+    const r = add({ type: 'HOT_UPDATE', size: fpi ? 65 + PG - hole : 72, fpi, xid: S.cur, img: fpi ? S.mem.vers.map(v => ({ ...v })) : null, ver: { ...ver } });
+    S.mem.lsn = r.end;
+    S.mem.dirty = true;
+    S.msg = 'UPDATE by transaction ' + S.cur + ' at ' + lsn(r.start) + ': the page changes in memory and a ' + r.size + '-byte record goes into the WAL buffer' +
+      (fpi ? ', including a ' + (PG - hole) + '-byte image of the page because this is its first change since the checkpoint' : '') + '. Nothing is on disk yet.';
+  }
+  function commit() {
+    const x = S.cur;
+    const r = add({ type: 'COMMIT', size: 34, xid: x });
+    S.flushed = S.wal.length;
+    S.status[x] = 'committed';
+    S.cur = null;
+    S.msg = 'COMMIT at ' + lsn(r.start) + ': a 34-byte commit record, then the WAL is flushed to disk up to ' + lsn(r.end) + '. Only now is the client told "committed". The changed page is still only in memory.';
+  }
+  function checkpoint() {
+    const redo = add({ type: 'CHECKPOINT_REDO', size: 30 });
+    S.redo = redo.start;
+    S.flushed = S.wal.length;
+    const wasDirty = S.mem.dirty, unc = S.mem.vers.some(v => S.status[v.xmin] === 'running');
+    S.disk = { vers: S.mem.vers.map(v => ({ ...v })), lsn: S.mem.lsn };
+    S.mem.dirty = false;
+    add({ type: 'RUNNING_XACTS', size: 50 });
+    add({ type: 'CHECKPOINT_ONLINE', size: 122 });
+    S.flushed = S.wal.length;
+    S.fpiDone = false;
+    S.msg = 'Checkpoint: ' + (wasDirty ? 'the dirty page is written to the data file' + (unc ? ', uncommitted version included. That is allowed because the WAL describing it was flushed first' : '') : 'there were no dirty pages to write') +
+      '. A crash now replays the WAL from the redo point ' + lsn(redo.start) + ', and the next change to the page logs a full image again.';
+  }
+  function crash() {
+    const lost = S.wal.length - S.flushed;
+    S.wal = S.wal.slice(0, S.flushed);
+    S.pos = S.wal.length ? S.wal[S.wal.length - 1].end : START;
+    S.mem = null;
+    S.crashed = true;
+    S.cur = null;
+    S.replay = [];
+    S.msg = 'Power cut. Memory is gone: the cached page' + (lost ? ' and ' + lost + ' WAL record' + (lost > 1 ? 's' : '') + ' that had not been flushed' : '') + '. The data file still holds the page as of the last checkpoint.';
+  }
+  function recover() {
+    const page = { vers: S.disk.vers.map(v => ({ ...v })), lsn: S.disk.lsn };
+    const log = [];
+    for (const r of S.wal) {
+      if (r.start < S.redo) continue;
+      if (r.type === 'HOT_UPDATE') {
+        if (r.fpi) { page.vers = r.img.map(v => ({ ...v })); page.lsn = r.end; log.push(lsn(r.start) + ': restore the full-page image'); }
+        else if (page.lsn >= r.end) log.push(lsn(r.start) + ': skip, the page already has this change');
+        else { page.vers.push({ ...r.ver }); page.lsn = r.end; log.push(lsn(r.start) + ': redo the update by transaction ' + r.xid); }
+      } else if (r.type === 'COMMIT') log.push(lsn(r.start) + ': transaction ' + r.xid + ' committed');
+    }
+    const unfinished = Object.keys(S.status).filter(x => S.status[x] === 'running');
+    unfinished.forEach(x => { S.status[x] = 'aborted'; log.push('Transaction ' + x + ' has no commit record, so it counts as aborted'); });
+    S.mem = { vers: page.vers, lsn: page.lsn, dirty: true };
+    S.crashed = false;
+    S.fpiDone = false;
+    S.replay = log;
+    S.msg = 'Recovery replayed the WAL from the redo point ' + lsn(S.redo) + '. Every committed transaction is back' + (unfinished.length ? ', and the unfinished one stays invisible.' : '.');
+  }
+
+  const memZone = el('div', { class: 'zone' }), diskZone = el('div', { class: 'zone' });
+  const vis = el('p', { class: 'vis' }), msg = el('p', { class: 'out', 'aria-live': 'polite' }), rep = el('ol', { class: 'log' });
+  const act = f => { f(); render(); };
+  const B = {
+    upd: btn('UPDATE +100', () => act(update), 'pri'),
+    com: btn('COMMIT', () => act(commit)),
+    ck: btn('CHECKPOINT', () => act(checkpoint)),
+    cr: btn('Crash', () => act(crash)),
+    rc: btn('Recover', () => act(recover)),
+    rs: btn('Reset', () => { start(); render(); }),
+  };
+  const NAMES = { HOT_UPDATE: 'UPDATE', COMMIT: 'COMMIT', CHECKPOINT_REDO: 'REDO', RUNNING_XACTS: 'XACTS', CHECKPOINT_ONLINE: 'CHECKPOINT' };
+  const chip = r => el('span', { class: 'rec ' + (r.type === 'HOT_UPDATE' ? 'upd' : r.type === 'COMMIT' ? 'cmt' : 'ckp'), title: lsn(r.start) }, NAMES[r.type] + ' ' + r.size + ' B');
+  const versChips = vers => vers.map(v => el('span', { class: 'v' + (S.status[v.xmin] === 'running' ? ' unc' : S.status[v.xmin] === 'aborted' ? ' ab' : '') }, money(v.val) + ' by ' + v.xmin));
+  function render() {
+    memZone.classList.toggle('lost', S.crashed);
+    const buf = S.wal.slice(S.flushed);
+    memZone.replaceChildren(el('h4', null, 'Memory: lost in a crash'),
+      el('div', { class: 'pg' }, S.mem ? 'Page 0 in shared buffers · LSN ' + lsn(S.mem.lsn) + (S.mem.dirty ? ' · dirty' : '') : 'Empty', S.mem ? el('div', null, versChips(S.mem.vers)) : null),
+      el('div', { class: 'pg' }, 'WAL buffer, not yet on disk:'),
+      el('div', { class: 'recs' }, buf.length ? buf.map(chip) : el('span', { class: 'muted', style: 'font-size:14px' }, 'empty')));
+    diskZone.replaceChildren(el('h4', null, 'Disk: survives a crash'),
+      el('div', { class: 'pg' }, 'WAL file 00000001000000000000000D:'),
+      el('div', { class: 'recs' }, S.flushed ? S.wal.slice(0, S.flushed).map(chip) : el('span', { class: 'muted', style: 'font-size:14px' }, 'nothing yet')),
+      el('div', { class: 'pg' }, 'Data file base/5/16496, page 0 · LSN ' + lsn(S.disk.lsn), el('div', null, versChips(S.disk.vers))));
+    const v = S.mem ? visVal(S.mem.vers) : null;
+    vis.replaceChildren(...(S.crashed ? ['The database is down. Press Recover.'] : ['A new query would see balance ', el('b', null, money(v.val)), '.']));
+    msg.textContent = S.msg;
+    rep.replaceChildren(...S.replay.map(t => el('li', null, t)));
+    B.upd.disabled = S.crashed;
+    B.com.disabled = S.crashed || S.cur == null;
+    B.ck.disabled = S.crashed;
+    B.cr.disabled = S.crashed;
+    B.rc.disabled = !S.crashed;
+  }
+  function start() { fresh(); update(); commit(); update(); }
+  host.append(
+    el('div', { class: 'row' }, B.upd, B.com, B.ck, B.cr, B.rc, B.rs),
+    msg, el('div', { style: 'margin-top:10px' }, memZone, diskZone), vis,
+    el('p', { class: 'sub' }, 'Each version shows its balance and the transaction that wrote it. Dashed: not committed. Struck through: aborted. Hover a record to see its LSN.'),
+    rep);
+  start();
+  render();
+});
+
+widget('replication', () => {
+  const host = $('#rep-w');
+  const money = c => fmt(c / 100, 2);
+  let S;
+  function fresh(mode) { S = { mode, p: { val: 150000, n: 0 }, r: { val: 150000, n: 0 }, flight: [], down: false, msg: '' }; }
+  function write() {
+    S.p.val += 10000;
+    S.p.n++;
+    const rec = { n: S.p.n, val: S.p.val };
+    if (S.mode === 'sync') {
+      S.r.val = rec.val; S.r.n = rec.n;
+      S.msg = 'Commit #' + rec.n + ' waited until the replica had received and replayed it (synchronous_commit = remote_apply): one extra network round trip, no lag.';
+    } else {
+      S.flight.push(rec);
+      S.msg = 'Commit #' + rec.n + ' returned as soon as the primary flushed its own WAL. The record is still on its way to the replica.';
+    }
+  }
+  function ship() {
+    const rec = S.flight.shift();
+    if (!rec) return;
+    S.r.val = rec.val; S.r.n = rec.n;
+    S.msg = 'The replica received and replayed commit #' + rec.n + '.';
+  }
+  function readReplica() {
+    const stale = !S.down && S.r.n < S.p.n;
+    S.msg = 'Read from the ' + (S.down ? 'new primary' : 'replica') + ': balance ' + money(S.r.val) + (stale ? '. Stale: your own write (' + money(S.p.val) + ') is not there yet, so read-your-writes is broken.' : '.');
+  }
+  function failover() {
+    const lost = S.flight.length;
+    S.down = true;
+    S.flight = [];
+    S.msg = 'The primary crashed and the replica was promoted with balance ' + money(S.r.val) + '. ' +
+      (lost ? lost + ' committed transaction' + (lost > 1 ? 's were' : ' was') + ' lost, although the clients were told they succeeded.' : 'Nothing was lost.');
+  }
+  function init(mode) { fresh(mode); write(); write(); write(); ship(); ship(); S.msg = mode === 'sync' ? 'Every commit waits for the replica, so it is never behind.' : 'The replica is one commit behind. Read from it, deliver the record, or crash the primary.'; }
+  const pBox = el('div', { class: 'dbn' }), rBox = el('div', { class: 'dbn' }), pipe = el('div', { class: 'pipe' }), msg = el('p', { class: 'out', 'aria-live': 'polite' });
+  const act = f => { f(); render(); };
+  const B = {
+    w: btn('Write +100 and COMMIT', () => act(write), 'pri'),
+    s: btn('Deliver one WAL record', () => act(ship)),
+    rd: btn('Read from the replica', () => act(readReplica)),
+    f: btn('Primary crashes', () => act(failover)),
+    x: btn('Reset', () => { init(S.mode); render(); }),
+  };
+  function render() {
+    const lag = S.p.n - S.r.n;
+    pBox.classList.toggle('down', S.down);
+    pBox.replaceChildren(el('b', null, S.down ? 'Old primary, crashed' : 'Primary'), el('div', { class: 'big num' }, money(S.p.val)), el('div', { class: 'muted' }, 'last commit #' + S.p.n));
+    rBox.replaceChildren(el('b', null, S.down ? 'Replica, now primary' : 'Replica'), el('div', { class: 'big num' }, money(S.r.val)), el('div', { class: 'muted' }, 'replayed up to #' + S.r.n),
+      el('span', { class: 'chip ' + (S.down ? 'hot' : lag ? 'wait' : 'ok') }, S.down ? 'promoted' : lag ? lag + ' behind' : 'in sync'));
+    pipe.replaceChildren('WAL in flight: ', ...(S.flight.length ? S.flight.map(r => el('span', { class: 'rec upd' }, 'commit #' + r.n)) : [el('span', null, 'none')]));
+    msg.textContent = S.msg;
+    B.w.disabled = S.down;
+    B.s.disabled = S.down || !S.flight.length;
+    B.f.disabled = S.down;
+  }
+  host.append(
+    seg([['async', 'Async'], ['sync', 'Sync']], 'async', v => { init(v); render(); }, 'Replication mode'),
+    el('div', { class: 'nodes2' }, pBox, rBox), pipe,
+    el('div', { class: 'row' }, B.w, B.s, B.rd, B.f, B.x), msg);
+  init('async');
+  render();
+});
+
+widget('buffers', () => {
+  const host = $('#buf-w');
+  const N = 8, RING = 2, HOT = ['C1', 'C2', 'C3', 'C4'];
+  let F, hand, hits, misses, ring, ringPos, busy = false, useRing = true, msg = '';
+  function fresh() {
+    F = [['C1', 3], ['C2', 4], ['O17', 1], ['C3', 5], ['O23', 0], ['C4', 2], ['O42', 1], ['O88', 0]].map(([page, use]) => ({ page, use, dirty: page === 'O42' }));
+    hand = 4; hits = 40; misses = 12; ring = []; ringPos = 0;
+    msg = 'The pool is warm: customer pages C1 to C4 are read often, so their usage counts are high.';
+  }
+  function sweep() {
+    let passed = 0;
+    for (let g = 0; g < 64; g++) {
+      const i = hand, f = F[i];
+      hand = (hand + 1) % N;
+      if (!f.page || f.use === 0) return [i, passed];
+      f.use--;
+      passed++;
+    }
+    return [hand, passed];
+  }
+  function access(page, scan) {
+    const f = F.find(x => x.page === page);
+    if (f) { hits++; f.use = Math.min(5, f.use + 1); return 'Hit: ' + page + ' is already in memory; its usage count rises to ' + f.use + '.'; }
+    misses++;
+    let i, passed = 0;
+    if (scan && useRing && ring.length >= RING) { i = ring[ringPos]; ringPos = (ringPos + 1) % RING; }
+    else { [i, passed] = sweep(); if (scan && useRing) ring.push(i); }
+    const old = F[i];
+    let t = 'Miss: ' + page + ' is read from disk into frame ' + (i + 1);
+    if (passed) t += ' after the clock hand passed ' + passed + ' frame' + (passed > 1 ? 's' : '') + ', lowering each count by one';
+    if (old.page) t += '. It evicts ' + old.page + (old.dirty ? ', which was dirty and is written out first' : '');
+    F[i] = { page, use: 1, dirty: false };
+    return t + '.';
+  }
+  const svg = sv('svg', { viewBox: '0 0 340 300', role: 'img', 'aria-label': 'Eight buffer frames in a circle, each with a page and its usage count, and the clock hand' });
+  const stats = el('div', { class: 'stats' }), out = el('p', { class: 'out', 'aria-live': 'polite' });
+  const ringBox = el('input', { type: 'checkbox', checked: true, onchange: e => { useRing = e.target.checked; render(); } });
+  const B = {
+    hot: btn('Read a hot page', () => { msg = access(HOT[Math.floor(Math.random() * 4)]); render(); }, 'pri'),
+    cold: btn('Read a cold page', () => { msg = access('O' + (100 + Math.floor(Math.random() * 900))); render(); }),
+    scan: btn('Scan a big table', () => scan()),
+    reset: btn('Reset', () => { if (!busy) { fresh(); render(); } }),
+  };
+  function scan() {
+    if (busy) return;
+    busy = true; ring = []; ringPos = 0;
+    let k = 0;
+    const tick = () => {
+      msg = 'Big scan, page ' + (k + 1) + ' of 12. ' + access('O' + (500 + k), true);
+      k++;
+      render();
+      if (k < 12) { setTimeout(tick, RM ? 0 : 320); return; }
+      busy = false;
+      const ev = HOT.filter(h => !F.some(f => f.page === h));
+      msg = 'The scan read 12 pages. ' + (useRing ? 'With the ring buffer it reused just ' + RING + ' frames, so ' : 'Without the ring buffer it swept the whole pool, so ') +
+        (ev.length ? ev.join(', ') + (ev.length > 1 ? ' were' : ' was') + ' evicted and the next reads of ' + (ev.length > 1 ? 'them' : 'it') + ' will miss.' : 'all four hot pages are still in memory.');
+      render();
+    };
+    tick();
+  }
+  function render() {
+    svg.replaceChildren();
+    const cx = 170, cy = 150, R = 112;
+    const at = i => { const a = -Math.PI / 2 + i * 2 * Math.PI / N; return [cx + R * Math.cos(a), cy + R * Math.sin(a)]; };
+    const [hx2, hy2] = at(hand);
+    svg.append(sv('line', { class: 'hand', x1: cx, y1: cy, x2: cx + (hx2 - cx) * 0.6, y2: cy + (hy2 - cy) * 0.6 }), sv('circle', { cx, cy, r: 5, fill: 'currentColor' }));
+    svg.append(sv('text', { x: cx, y: cy + 24, 'text-anchor': 'middle' }, 'clock hand'));
+    F.forEach((f, i) => {
+      const [x, y] = at(i);
+      svg.append(sv('rect', { class: 'fr' + (HOT.includes(f.page) ? ' hot' : '') + (useRing && ring.includes(i) ? ' ring' : ''), x: x - 34, y: y - 24, width: 68, height: 48, rx: 8 }));
+      svg.append(sv('text', { x, y: y - 3, 'text-anchor': 'middle', 'font-weight': 700 }, f.page || 'empty'));
+      for (let d = 0; d < 5; d++) svg.append(sv('circle', { class: d < f.use ? 'dot' : 'dot0', cx: x - 16 + d * 8, cy: y + 12, r: 3 }));
+    });
+    const cached = HOT.filter(h => F.some(f => f.page === h)).length;
+    stats.replaceChildren(
+      el('div', null, el('b', null, fmt(hits)), 'hits'),
+      el('div', null, el('b', null, fmt(misses)), 'misses'),
+      el('div', null, el('b', null, fmt(hits / (hits + misses) * 100, 1) + '%'), 'hit ratio'),
+      el('div', null, el('b', null, cached + ' of 4'), 'hot pages cached'));
+    out.textContent = msg;
+    for (const k in B) B[k].disabled = busy;
+    ringBox.disabled = busy;
+  }
+  host.append(
+    el('div', { class: 'clock' }, svg),
+    el('p', { class: 'sub', style: 'text-align:center' }, 'Dots: usage count (0 to 5). Pink outline: a hot customer page. Shaded: a frame in the scan\'s ring.'),
+    stats, out,
+    el('div', { class: 'row', style: 'margin-top:8px' }, B.hot, B.cold, B.scan, B.reset),
+    el('label', { class: 'switch' }, ringBox, 'Use a ring buffer for big scans'));
+  fresh();
+  render();
+});
+
+widget('lsm', () => {
+  const host = $('#lsm-w');
+  const CAP = 4, BITS = 32;
+  const h1 = k => Math.imul(k, 0x85ebca6b) >>> 27;
+  const h2 = k => Math.imul(k + 7, 0x9e3779b1) >>> 27;
+  const bloomOf = keys => { const b = new Array(BITS).fill(false); keys.forEach(k => { b[h1(k)] = true; b[h2(k)] = true; }); return b; };
+  let mem, l0, l1, puts, written, ver, seq, trace, msg;
+  function put(k, quiet) {
+    mem.set(k, ++ver);
+    puts++;
+    trace = null;
+    let t = 'Put ' + k + ' into the memtable (and the log).';
+    if (mem.size >= CAP) {
+      const keys = [...mem.entries()].sort((a, b) => a[0] - b[0]);
+      l0.unshift({ id: ++seq, keys, bloom: bloomOf(keys.map(e => e[0])) });
+      written += keys.length;
+      mem = new Map();
+      t += ' The memtable is full, so it is written out as sorted file ' + seq + ' in level 0.';
+    }
+    if (!quiet) msg = t;
+  }
+  function fresh() {
+    mem = new Map(); l0 = []; l1 = null; puts = 0; written = 0; ver = 0; seq = 0; trace = null;
+    [12, 47, 5, 88, 31, 64, 23, 9, 47, 70].forEach(k => put(k, true));
+    msg = 'Two files have been flushed so far, and the memtable holds two keys.';
+  }
+  function compact() {
+    if (!l0.length) { msg = 'Level 0 is empty; nothing to compact.'; return; }
+    const m = new Map();
+    if (l1) l1.keys.forEach(([k, v]) => m.set(k, v));
+    for (const t of l0.slice().reverse()) t.keys.forEach(([k, v]) => m.set(k, v));
+    const keys = [...m.entries()].sort((a, b) => a[0] - b[0]);
+    const before = l0.reduce((a, t) => a + t.keys.length, 0) + (l1 ? l1.keys.length : 0);
+    l1 = { id: ++seq, keys, bloom: bloomOf(keys.map(e => e[0])) };
+    l0 = [];
+    written += keys.length;
+    trace = null;
+    msg = 'Compaction merged ' + before + ' entries into one level-1 file of ' + keys.length + ' keys, dropping ' + (before - keys.length) + ' old version' + (before - keys.length === 1 ? '' : 's') + '. Every key was written to disk again: that is write amplification.';
+  }
+  function get(k) {
+    const tr = { key: k, mem: mem.has(k), tables: [] };
+    let found = null, reads = 0;
+    if (!tr.mem) {
+      const all = l0.map(t => ['level 0', t]).concat(l1 ? [['level 1', l1]] : []);
+      for (const [lvl, t] of all) {
+        const maybe = t.bloom[h1(k)] && t.bloom[h2(k)];
+        const e = { t, maybe, found: false };
+        if (maybe) { reads++; if (t.keys.some(x => x[0] === k)) { e.found = true; found = 'file ' + t.id + ' (' + lvl + ')'; } }
+        tr.tables.push(e);
+        if (e.found) break;
+      }
+    }
+    trace = tr;
+    const fp = tr.tables.filter(e => e.maybe && !e.found).length, skipped = tr.tables.filter(e => !e.maybe).length;
+    msg = 'Get ' + k + ': ' + (tr.mem ? 'found in the memtable; no file read.' :
+      (found ? 'found in ' + found + '. ' : 'not found. ') + 'Files read: ' + reads + (fp ? ' (' + fp + ' because a Bloom filter gave a false positive)' : '') + '. Files skipped by their Bloom filter: ' + skipped + '.');
+  }
+  const inp = el('input', { type: 'number', id: 'lsm-in', min: 1, max: 99, value: 31, inputmode: 'numeric', style: 'max-width:90px' });
+  const box = el('div', { class: 'lsm' }), out = el('p', { class: 'out', 'aria-live': 'polite' }), stat = el('p', { class: 'sub' });
+  const key = () => { const k = parseInt(inp.value, 10); return k >= 1 && k <= 99 ? k : null; };
+  const act = f => { f(); render(); };
+  function tableRow(t) {
+    const e = trace && trace.tables.find(x => x.t === t);
+    const q = trace && e ? [h1(trace.key), h2(trace.key)] : [];
+    return el('div', { class: 'sst' + (e ? (e.found ? ' found' : e.maybe ? ' chk' : ' skip') : '') },
+      el('span', { class: 'muted', style: 'font-size:13px;min-width:44px' }, 'file ' + t.id),
+      ...t.keys.map(([k]) => el('span', { class: 'k' + (e && e.found && trace.key === k ? ' hit' : '') }, String(k))),
+      el('span', { class: 'bloom', title: 'Bloom filter, 32 bits' }, ...t.bloom.map((b, i) => el('i', { class: q.includes(i) ? 'q' : b ? 'b' : null }))));
+  }
+  function render() {
+    const mk = trace ? (trace.mem ? ' found' : ' chk') : '';
+    box.replaceChildren(
+      el('div', { class: 'lvl' }, el('h4', null, el('span', null, 'Memtable, in memory'), el('span', null, mem.size + ' of ' + CAP)),
+        el('div', { class: 'sst' + mk }, mem.size ? [...mem.keys()].sort((a, b) => a - b).map(k => el('span', { class: 'k' + (trace && trace.mem && trace.key === k ? ' hit' : '') }, String(k))) : el('span', { class: 'muted', style: 'font-size:14px' }, 'empty'))),
+      el('div', { class: 'lvl' }, el('h4', null, el('span', null, 'Level 0 files, newest first'), el('span', null, String(l0.length))), l0.length ? l0.map(tableRow) : el('span', { class: 'muted', style: 'font-size:14px' }, 'none')),
+      el('div', { class: 'lvl' }, el('h4', null, el('span', null, 'Level 1, compacted'), el('span', null, l1 ? l1.keys.length + ' keys' : '')), l1 ? tableRow(l1) : el('span', { class: 'muted', style: 'font-size:14px' }, 'none')));
+    out.textContent = msg;
+    const flushed = puts - mem.size;
+    stat.textContent = 'Puts: ' + puts + ' (' + mem.size + ' still in memory) · keys written to files: ' + written + (flushed > 0 ? ' · write amplification ' + fmt(written / flushed, 1) + '×, not counting the log' : '') + '. The bars on each file are its Bloom filter; pink marks the two bits a lookup checks.';
+  }
+  host.append(
+    el('div', { class: 'row' }, el('label', { for: 'lsm-in' }, 'Key (1–99)'), inp,
+      btn('Put', () => act(() => { const k = key(); if (k) put(k); else msg = 'Pick a key from 1 to 99.'; }), 'pri'),
+      btn('Get', () => act(() => { const k = key(); if (k) get(k); else msg = 'Pick a key from 1 to 99.'; }))),
+    el('div', { class: 'row', style: 'margin:8px 0 12px' },
+      btn('Put 4 random keys', () => act(() => { for (let i = 0; i < 4; i++) put(1 + Math.floor(Math.random() * 99), true); msg = 'Four random keys written.' + (l0.length ? ' Level 0 now has ' + l0.length + ' files.' : ''); })),
+      btn('Compact', () => act(compact)), btn('Reset', () => act(fresh))),
+    box, out, stat);
+  fresh();
+  get(31);
+  render();
+});
+
+widget('serial', () => {
+  const host = $('#ser-w');
+  const F = { id: ['--s1', 'id'], name: ['--s2', 'name'], city: ['--s3', 'city'], bal: ['--s4', 'balance'], ts: ['--s5', 'created_at'], meta: ['--ink2', 'header'] };
+  const inId = el('input', { type: 'text', id: 'sr-id', value: '7', inputmode: 'numeric' });
+  const inName = el('input', { type: 'text', id: 'sr-name', value: 'Asha', maxlength: 300 });
+  const inCity = el('input', { type: 'text', id: 'sr-city', value: '', placeholder: 'NULL', disabled: true });
+  const nullCity = el('input', { type: 'checkbox', id: 'sr-null', checked: true });
+  const inBal = el('input', { type: 'text', id: 'sr-bal', value: '1500.00', inputmode: 'decimal' });
+  const inTs = el('input', { type: 'datetime-local', id: 'sr-ts', value: '2026-01-15T10:30:00', step: 1 });
+  const leN = (v, n) => { let x = BigInt.asUintN(n * 8, BigInt(v)); const o = []; for (let i = 0; i < n; i++) { o.push(Number(x & 255n)); x >>= 8n; } return o; };
+  const beN = (v, n) => leN(v, n).reverse();
+  const plain = c => { const neg = c < 0n, a = neg ? -c : c; return (neg ? '-' : '') + (a / 100n).toString() + '.' + (a % 100n).toString().padStart(2, '0'); };
+  const short = s => { const q = JSON.stringify(s); return q.length > 26 ? q.slice(0, 24) + '…"' : q; };
+  function parse() {
+    const errs = [];
+    let id = null, cents = null, us = null, tsText = '';
+    const idv = inId.value.trim();
+    if (/^-?\d{1,19}$/.test(idv) && BigInt(idv) <= 9223372036854775807n && BigInt(idv) >= -9223372036854775808n) id = BigInt(idv);
+    else errs.push('id must be a whole number that fits in a bigint');
+    const m = inBal.value.trim().match(/^(-)?(\d{1,10})(?:\.(\d+))?$/);
+    if (!m) errs.push('balance must look like 1500.00 (numeric(12,2) allows up to 10 digits before the point)');
+    else {
+      const frac = (m[3] || '').padEnd(3, '0');
+      let c = BigInt(m[2]) * 100n + BigInt(frac.slice(0, 2));
+      if (+frac[2] >= 5) c += 1n;
+      if (c >= 10n ** 12n) errs.push('numeric field overflow: numeric(12,2) holds at most 9999999999.99');
+      cents = m[1] ? -c : c;
+    }
+    const t = inTs.value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/);
+    if (!t) errs.push('pick a date and time');
+    else {
+      const ms = Date.UTC(+t[1], +t[2] - 1, +t[3], +t[4], +t[5], +(t[6] || 0)) - 19800000;
+      us = (BigInt(ms) - 946684800000n) * 1000n;
+      tsText = t[1] + '-' + t[2] + '-' + t[3] + ' ' + t[4] + ':' + t[5] + ':' + (t[6] || '00') + '+05:30';
+    }
+    return { errs, id, name: inName.value, city: nullCity.checked ? null : inCity.value, cents, us, tsText };
+  }
+  function numParts(cents) {
+    const neg = cents < 0n, a = neg ? -cents : cents;
+    const ints = [];
+    let x = a / 100n;
+    while (x > 0n) { ints.unshift(Number(x % 10000n)); x /= 10000n; }
+    let digits = ints.concat([Number(a % 100n) * 100]), weight = ints.length - 1;
+    while (digits.length && digits[0] === 0) { digits.shift(); weight--; }
+    while (digits.length && digits[digits.length - 1] === 0) digits.pop();
+    if (!digits.length) weight = 0;
+    return { neg: neg && digits.length > 0, weight, dscale: 2, digits };
+  }
+  function disk(r) {
+    const segs = [], S = (k, lb, bytes, ex) => segs.push({ k, lb, bytes, ex });
+    const hasNull = r.city == null;
+    S('meta', 'xmin 670', leN(670, 4), 't_xmin: the transaction that inserted this version.');
+    S('meta', 'xmax 0', leN(0, 4), 't_xmax: 0 means no transaction has deleted or replaced this version.');
+    S('meta', 'cid 5', leN(5, 4), 't_cid: the command number inside the inserting transaction.');
+    S('meta', 'ctid (0,1)', [0, 0, 0, 0, 1, 0], 't_ctid: page 0, line 1, pointing at itself. An UPDATE would point it at the new version.');
+    S('meta', '5 columns', leN(5, 2), 't_infomask2: the number of columns, plus HOT-update flags.');
+    const im = (hasNull ? 1 : 0) | 2 | 0x800;
+    S('meta', 'flags', leN(im, 2), 't_infomask 0x' + im.toString(16).padStart(4, '0') + ': ' + (hasNull ? 'has NULLs, ' : '') + 'has variable-length values, xmax invalid.');
+    S('meta', 'data at 24', [24], 't_hoff: column data starts at byte 24.');
+    if (hasNull) S('meta', 'null bitmap', [0b11011], 'One bit per column, 1 = present. Read from the right: 1 1 0 1 1, so the third column, city, is NULL. It costs one bit and no data bytes.');
+    else S('pad', 'padding', [0], 'The 23-byte header is padded to 24 bytes so the data starts 8-byte aligned.');
+    let off = 24;
+    const pad = a => { const p = (a - (off % a)) % a; if (p) { S('pad', 'padding', new Array(p).fill(0), p + ' zero byte' + (p > 1 ? 's' : '') + ' so the next value starts at a multiple of ' + a + '.'); off += p; } };
+    const varlena = (k, parts) => {
+      const len = parts.reduce((a, p) => a + p.bytes.length, 0);
+      if (len + 1 <= 127) { S(k, 'length', [((len + 1) << 1) | 1], '1-byte length header: (' + len + ' + 1) × 2 + 1. Short values need no alignment.'); off += 1; }
+      else { pad(4); S(k, 'length', leN((len + 4) << 2, 4), '4-byte length header for values over 126 bytes: (' + len + ' + 4) × 4, little-endian, 4-byte aligned.'); off += 4; }
+      parts.forEach(p => { S(k, p.lb, p.bytes, p.ex); off += p.bytes.length; });
+    };
+    pad(8);
+    S('id', 'id ' + r.id, leN(r.id, 8), 'bigint: 8 bytes, little-endian (least significant byte first), 8-byte aligned.');
+    off += 8;
+    varlena('name', [{ lb: short(r.name), bytes: Array.from(enc.encode(r.name)), ex: 'text: the UTF-8 bytes, with no terminator.' }]);
+    if (!hasNull) varlena('city', [{ lb: short(r.city), bytes: Array.from(enc.encode(r.city)), ex: 'text: the UTF-8 bytes, with no terminator.' }]);
+    const np = numParts(r.cents);
+    const hdr = 0x8000 | (np.neg ? 0x2000 : 0) | (np.dscale << 7) | (np.weight < 0 ? 0x40 : 0) | (np.weight & 0x3f);
+    varlena('bal', [
+      { lb: 'numeric header', bytes: leN(hdr, 2), ex: '0x' + hdr.toString(16) + ': short numeric format, ' + (np.neg ? 'negative, ' : '') + '2 decimal places, weight ' + np.weight + ' (position of the first base-10000 digit).' },
+      { lb: np.digits.length ? 'digits ' + np.digits.join(', ') : 'zero', bytes: [].concat(...np.digits.map(d => leN(d, 2))), ex: np.digits.length ? 'Base-10000 digits, 2 bytes each, little-endian. ' + plain(r.cents) + ' is stored as [' + np.digits.join(', ') + '] with weight ' + np.weight + '; trailing zero digits are dropped.' : 'Zero has no digits.' }]);
+    pad(8);
+    S('ts', 'created_at', leN(r.us, 8), 'timestamptz: ' + r.us + ' microseconds since 2000-01-01 00:00 UTC, 8 bytes little-endian, 8-byte aligned. The time zone is not stored.');
+    off += 8;
+    return { segs, total: off };
+  }
+  function wtext(r) {
+    const segs = [], S = (k, lb, bytes, ex) => segs.push({ k, lb, bytes, ex });
+    const cols = [['id', String(r.id)], ['name', r.name], ['city', r.city], ['bal', plain(r.cents)]];
+    let len = 6;
+    cols.forEach(([, v]) => { len += 4 + (v == null ? 0 : enc.encode(v).length); });
+    S('meta', "'D'", [0x44], 'Message type D, DataRow: one result row.');
+    S('meta', 'length ' + len, be32(len), 'Message length, counting these 4 bytes but not the type byte. Everything on the wire is big-endian.');
+    S('meta', '4 columns', [0, 4], 'Number of values that follow.');
+    for (const [k, v] of cols) {
+      if (v == null) { S(k, 'NULL', [255, 255, 255, 255], 'Length −1 means NULL; no bytes follow.'); continue; }
+      const b = Array.from(enc.encode(v));
+      S(k, 'length ' + b.length, be32(b.length), 'The next value is ' + b.length + ' bytes.');
+      S(k, short(v), b, 'Text format: the value as characters, exactly what the column type\'s output function printed.');
+    }
+    return { segs, total: 1 + len };
+  }
+  function wbin(r) {
+    const segs = [], S = (k, lb, bytes, ex) => segs.push({ k, lb, bytes, ex });
+    const nb = Array.from(enc.encode(r.name)), cb = r.city == null ? null : Array.from(enc.encode(r.city));
+    const np = numParts(r.cents);
+    const numHdr = [].concat(beN(np.digits.length, 2), beN(np.weight, 2), beN(np.neg ? 0x4000 : 0, 2), beN(2, 2));
+    const numDig = [].concat(...np.digits.map(d => beN(d, 2)));
+    const len = 6 + (4 + 8) + (4 + nb.length) + (4 + (cb ? cb.length : 0)) + (4 + numHdr.length + numDig.length) + (4 + 8);
+    S('meta', "'D'", [0x44], 'Message type D, DataRow.');
+    S('meta', 'length ' + len, be32(len), 'Message length, big-endian.');
+    S('meta', '5 columns', [0, 5], 'Number of values that follow.');
+    S('id', 'length 8', be32(8), 'The next value is 8 bytes.');
+    S('id', 'id ' + r.id, beN(r.id, 8), 'Binary bigint: 8 bytes, big-endian (most significant byte first), the reverse of the disk order.');
+    S('name', 'length ' + nb.length, be32(nb.length), 'The next value is ' + nb.length + ' bytes.');
+    S('name', short(r.name), nb, 'Text values are the same bytes in both formats.');
+    if (cb) { S('city', 'length ' + cb.length, be32(cb.length), 'The next value is ' + cb.length + ' bytes.'); S('city', short(r.city), cb, 'UTF-8 bytes.'); }
+    else S('city', 'NULL', [255, 255, 255, 255], 'Length −1 means NULL.');
+    S('bal', 'length ' + (numHdr.length + numDig.length), be32(numHdr.length + numDig.length), 'The next value is ' + (numHdr.length + numDig.length) + ' bytes.');
+    S('bal', 'numeric header', numHdr, 'Four big-endian 16-bit fields: ' + np.digits.length + ' digit' + (np.digits.length === 1 ? '' : 's') + ', weight ' + np.weight + ', sign ' + (np.neg ? 'negative' : 'positive') + ', 2 decimal places.');
+    if (numDig.length) S('bal', 'digits ' + np.digits.join(', '), numDig, 'Base-10000 digits, big-endian: the same digits as on disk, in network byte order.');
+    S('ts', 'length 8', be32(8), 'The next value is 8 bytes.');
+    S('ts', 'created_at', beN(r.us, 8), 'Microseconds since 2000-01-01 UTC, big-endian. Compare with the disk tab: same number, opposite byte order.');
+    return { segs, total: 1 + len };
+  }
+  const TABS = { disk, text: wtext, bin: wbin };
+  const INSIGHT = {
+    disk: (r, o) => 'Little-endian and aligned for the CPU: id and created_at start at multiples of 8, hence the padding. On the page the row also gets a 4-byte line pointer, so it takes ' + (Math.ceil(o.total / 8) * 8 + 4) + ' bytes in all.',
+    text: () => 'This query selected four columns. Each value is text with a 4-byte length in front, NULL is length −1, and the driver has to parse "' + plain(parse().cents) + '" back into a number.',
+    bin: r => 'created_at is ' + hx(beN(r.us, 8)) + ' here and ' + hx(leN(r.us, 8)) + ' on disk: the same number in the opposite byte order. Numbers arrive ready to use, with no text parsing.',
+  };
+  let tab = 'disk', sel = -1;
+  const head = el('div', { class: 'row' }), hexv = el('div', { class: 'hexv' });
+  const explain = el('p', { class: 'explain', 'aria-live': 'polite' }, 'Tap a group of bytes to see what it is.');
+  const insight = el('p', { class: 'sub' });
+  function render() {
+    const r = parse();
+    if (r.errs.length) { head.replaceChildren(el('span', { class: 'chip bad' }, 'Error'), ' ' + r.errs.join('. ') + '.'); hexv.replaceChildren(); insight.textContent = ''; return; }
+    const o = TABS[tab](r);
+    const all = o.segs.map(s => hx(s.bytes).replace(/ /g, '')).join('');
+    head.replaceChildren(el('b', null, fmt(o.total) + ' bytes'), all === DATA.cap[tab] ? el('span', { class: 'chip ok' }, 'Same bytes as the real server') : el('span', { class: 'chip' }, 'Your values'));
+    hexv.replaceChildren(...o.segs.map((s, i) => el('button', {
+      type: 'button', class: 'hg' + (s.k === 'pad' ? ' pad' : '') + (i === sel ? ' sel' : ''), style: s.k === 'pad' ? null : '--gc:var(' + F[s.k][0] + ')',
+      onclick: () => { sel = i; explain.textContent = (s.k === 'pad' ? 'Padding' : F[s.k][1] + ', ' + s.lb) + ': ' + s.ex; render(); }
+    }, el('span', { class: 'hx' }, hx(s.bytes)), el('span', { class: 'lb' }, s.lb))));
+    insight.textContent = INSIGHT[tab](r, o);
+  }
+  const reset = () => { sel = -1; explain.textContent = 'Tap a group of bytes to see what it is.'; render(); };
+  [inId, inName, inCity, inBal, inTs].forEach(i => i.addEventListener('input', reset));
+  nullCity.addEventListener('change', () => { inCity.disabled = nullCity.checked; if (!nullCity.checked && !inCity.value) inCity.value = 'Pune'; reset(); });
+  const fld = (id, label, input, cls) => el('div', { class: 'field' + (cls ? ' ' + cls : '') }, el('label', { for: id }, label), input);
+  host.append(
+    el('div', { class: 'form5' },
+      fld('sr-id', 'id (bigint)', inId),
+      fld('sr-name', 'name (text)', inName),
+      el('div', { class: 'field' }, el('label', { for: 'sr-city' }, 'city (text)'), el('div', { class: 'row', style: 'flex-wrap:nowrap' }, inCity, el('label', { class: 'switch', style: 'white-space:nowrap' }, nullCity, 'NULL'))),
+      fld('sr-bal', 'balance (numeric(12,2))', inBal),
+      fld('sr-ts', 'created_at (timestamptz, India time +05:30)', inTs, 'wide')),
+    el('div', { style: 'margin-top:14px' }, seg([['disk', 'Stored on disk'], ['text', 'Wire: text'], ['bin', 'Wire: binary']], tab, v => { tab = v; reset(); }, 'Format')),
+    head, hexv, explain, insight);
+  render();
+});
+
+widget('sharding', () => {
+  const host = $('#shard-w');
+  const fnv = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; };
+  const mix = h => { h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16; return h >>> 0; };
+  const hash = s => mix(fnv(s));
+  // routing
+  const inp = el('input', { type: 'number', id: 'sh-in', value: 42, min: 1, inputmode: 'numeric', style: 'max-width:110px' });
+  const shards = el('div', { class: 'shards' }), rmsg = el('p', { class: 'out', 'aria-live': 'polite' });
+  let q = 'key';
+  function route() {
+    const id = parseInt(inp.value, 10) || 0, h = hash('customer:' + id), s = h % 4;
+    shards.replaceChildren(...[0, 1, 2, 3].map(i => el('div', { class: 'shd' + (q === 'all' || i === s ? ' on' : '') }, 'Shard ' + (i + 1), el('span', { class: 'muted', style: 'display:block;font-size:13px' }, q === 'all' || i === s ? 'asked' : 'idle'))));
+    rmsg.textContent = q === 'key'
+      ? 'WHERE customer_id = ' + id + ': hash = 0x' + h.toString(16).padStart(8, '0') + ', mod 4 = ' + s + ', so only shard ' + (s + 1) + ' is asked.'
+      : "WHERE city = 'Pune': the shard key isn't in the query, so every shard runs it and the router merges the answers (scatter-gather). The slowest shard sets the response time.";
+  }
+  const qseg = seg([['key', 'WHERE customer_id = ?'], ['all', "WHERE city = 'Pune'"]], q, v => { q = v; route(); }, 'Query');
+  inp.addEventListener('input', route);
+  // resharding
+  const K = 200, H = Array.from({ length: K }, (_, i) => hash('customer:' + (i + 1)));
+  const ring = cnt => { const pts = []; for (let s = 0; s < cnt; s++) for (let v = 0; v < 256; v++) pts.push([hash('shard-' + s + '-vnode-' + v), s]); return pts.sort((a, b) => a[0] - b[0]); };
+  const R4 = ring(4), R5 = ring(5);
+  const onRing = (pts, h) => { for (const [p, s] of pts) if (p >= h) return s; return pts[0][1]; };
+  const shardOf = (h, cnt, m) => (m === 'mod' ? h % cnt : onRing(cnt === 4 ? R4 : R5, h));
+  let method = 'mod', n = 5;
+  const kgrid = el('div', { class: 'kgrid', role: 'img', 'aria-label': 'Grid of 200 keys; pink keys move to another shard' });
+  const legend = el('div', { class: 'legend' }), counts = el('p', { class: 'sub' }), gmsg = el('p', { class: 'out', 'aria-live': 'polite' });
+  function grid() {
+    let moved = 0;
+    const per = new Array(n).fill(0);
+    kgrid.replaceChildren(...H.map(h => {
+      const a = shardOf(h, 4, method), b = shardOf(h, n, method), mv = n === 5 && a !== b;
+      per[b]++;
+      if (mv) moved++;
+      return el('i', { class: mv ? 'mv' : null });
+    }));
+    legend.replaceChildren(el('span', null, el('i', { class: 'st' }), 'stays on its shard'), el('span', null, el('i', { class: 'mvk' }), 'moves to another shard'));
+    counts.textContent = 'Keys per shard: ' + per.join(' · ');
+    gmsg.textContent = n === 4 ? 'Two hundred customers spread over 4 shards. Now add a fifth.'
+      : (method === 'mod' ? 'Switching from hash mod 4 to hash mod 5: ' : 'Consistent hashing with 256 virtual nodes per shard: ') + moved + ' of 200 keys move (' + Math.round(moved / 2) + '%).' +
+        (method === 'mod' ? ' Almost all the data must be copied between machines.' : ' Only keys taken over by the new shard move; the ideal is 1/5, or 20%.');
+  }
+  host.append(
+    el('h3', null, 'Route a query'),
+    el('div', { class: 'row' }, el('label', { for: 'sh-in' }, 'customer_id'), inp), el('div', { style: 'margin-top:8px' }, qseg),
+    shards, rmsg,
+    el('h3', { style: 'margin-top:20px' }, 'Add a shard'),
+    seg([['mod', 'hash mod N'], ['ring', 'Consistent hashing']], method, v => { method = v; grid(); }, 'Scheme'),
+    seg([[4, '4 shards'], [5, 'Add a fifth']], n, v => { n = v; grid(); }, 'Shard count'),
+    kgrid, legend, counts, gmsg);
+  route();
+  grid();
+});
+
+widget('pool', () => {
+  const host = $('#pool-w');
+  const range = (id, label, min, max, val, step) => {
+    const r = el('input', { type: 'range', id, min, max, value: val, step: step || 1 }), v = el('b', { class: 'num' });
+    return { r, v, row: el('div', { class: 'field' }, el('label', { for: id }, label + ': ', v), r) };
+  };
+  const inst = range('pl-i', 'App instances', 1, 40, 6), size = range('pl-s', 'Pool size per instance (HikariCP default 10)', 1, 50, 10), cores = range('pl-c', 'Database CPU cores', 2, 64, 8);
+  const bars = el('div', { class: 'bars2' }), res = el('p', { class: 'out', 'aria-live': 'polite' });
+  const MAXC = 100;
+  const bar = (name, val, max, color) => el('div', { class: 'bar2' }, el('div', { class: 'hd' }, el('span', null, name), el('b', { class: 'num' }, fmt(val))), el('span', { class: 't', style: 'width:' + Math.max(0.5, val / max * 100).toFixed(1) + '%;background:' + color }));
+  function render() {
+    const i = +inst.r.value, s = +size.r.value, c = +cores.r.value, total = i * s, rule = c * 2 + 1, per = Math.max(1, Math.ceil(rule / i)), mx = Math.max(total, MAXC);
+    inst.v.textContent = i; size.v.textContent = s; cores.v.textContent = c;
+    bars.replaceChildren(bar('Connections your pools can open', total, mx, total > MAXC ? 'var(--mag)' : 'var(--s1)'), bar('Server limit, max_connections', MAXC, mx, 'var(--ink2)'), bar('Busy connections worth having: cores × 2 + 1', rule, mx, 'var(--s3)'));
+    res.replaceChildren(el('span', { class: 'chip ' + (total > MAXC ? 'bad' : 'ok') }, total > MAXC ? 'Too many' : 'Fits'), ' ',
+      (total > MAXC ? 'Up to ' + fmt(total) + ' connections against a limit of 100: new ones fail with "FATAL: sorry, too many clients already". ' : 'Up to ' + fmt(total) + ' of the 100 allowed. ') +
+      (total > rule * 2 ? 'Most would sit idle or queue inside the database, since about ' + rule + ' busy connections already keep ' + c + ' cores working. ' : '') +
+      (per <= 2 ? 'With ' + i + ' instances, only one or two connections per instance would ever be busy: use small pools and put PgBouncer in front.' : 'With ' + i + ' instance' + (i > 1 ? 's' : '') + ', a pool of about ' + per + ' each is enough.'));
+  }
+  [inst, size, cores].forEach(x => x.r.addEventListener('input', render));
+  host.append(el('h3', null, 'How many connections?'), inst.row, size.row, cores.row, bars, res);
+  render();
+});
+
+widget('nplus1', () => {
+  const host = $('#n1-w');
+  const nR = el('input', { type: 'range', id: 'n1-n', min: 1, max: 500, value: 100 }), rR = el('input', { type: 'range', id: 'n1-r', min: 0.2, max: 5, step: 0.1, value: 1 });
+  const nV = el('b', { class: 'num' }), rV = el('b', { class: 'num' }), bars = el('div', { class: 'bars2' }), out = el('p', { class: 'out' });
+  function render() {
+    const n = +nR.value, rtt = +rR.value;
+    nV.textContent = fmt(n); rV.textContent = fmt(rtt, 1) + ' ms';
+    const rows = [['Lazy loading: 1 + N queries', 1 + n, 'var(--mag)'], ['Batch fetching, 50 per query', 1 + Math.ceil(n / 50), 'var(--s1)'], ['JOIN FETCH or @EntityGraph', 1, 'var(--s3)']];
+    const mx = (1 + n) * rtt;
+    bars.replaceChildren(...rows.map(([name, q, c]) => el('div', { class: 'bar2' },
+      el('div', { class: 'hd' }, el('span', null, name), el('b', { class: 'num' }, fmt(q) + (q === 1 ? ' query' : ' queries') + ' · ' + fmt(q * rtt, 1) + ' ms')),
+      el('span', { class: 't', style: 'width:' + Math.max(0.5, q * rtt / mx * 100).toFixed(1) + '%;background:' + c }))));
+    out.textContent = 'Network waiting only; every query also costs time on the server. The lazy version gets slower with every row on the page.';
+  }
+  [nR, rR].forEach(x => x.addEventListener('input', render));
+  host.append(el('h3', null, 'Count the round trips'),
+    el('p', { class: 'sub' }, 'Show a page of orders with each order\'s customer, using JPA with a lazy @ManyToOne.'),
+    el('div', { class: 'field' }, el('label', { for: 'n1-n' }, 'Orders on the page: ', nV), nR),
+    el('div', { class: 'field' }, el('label', { for: 'n1-r' }, 'Round trip to the database: ', rV), rR),
+    bars, out);
+  render();
+});
+
+widget('questions', () => {
+  const QA = [
+    ['What happens when you run a SELECT?', 'The driver sends the text in a Query message. The server tokenises and parses it, resolves names in the catalog, plans it from statistics, and the executor pulls rows through the plan. Pages come through the buffer pool, every row version is checked against the snapshot, and rows go back as DataRow messages.', '#journey'],
+    ['Why isn\'t my index being used?', 'The query doesn\'t match the index\'s leftmost prefix; a function or implicit cast wraps the column; LIKE starts with a wildcard; the condition matches so much of the table that a sequential scan is cheaper; statistics are stale; or a generic plan ignored the parameter value.', '#composite'],
+    ['How do you find and fix a slow query?', 'Find it with pg_stat_statements or the slow query log, then run EXPLAIN (ANALYZE, BUFFERS). Look for the node where estimated and actual rows diverge or where the time goes. Fix the statistics, add or reorder an index, rewrite the query, or remove N+1 round trips in the application.', '#planner'],
+    ['Clustered vs secondary indexes?', 'InnoDB stores the table inside the primary-key B-tree; secondary indexes store the primary key, so a lookup walks two trees, and random UUID keys cause page splits (prefer bigint or UUIDv7). Postgres keeps rows in an unordered heap and every index points at a row address (ctid).', '#btree'],
+    ['Which isolation level would you use?', 'Read committed for most OLTP work, with atomic updates or row locks around read-modify-write. Repeatable read for consistent reports. Serializable, with automatic retries, when correctness depends on rows you only read, such as "at least one doctor on call".', '#isolation'],
+    ['How do you prevent double booking or overselling?', 'A unique constraint for one-per-seat rules; a conditional atomic UPDATE (… WHERE stock > 0) and check the row count; SELECT … FOR UPDATE in a short transaction; or optimistic locking with a version column and retries.', '#lostupdate'],
+    ['Optimistic or pessimistic locking?', 'Optimistic (version check, retry on conflict) when conflicts are rare or the user thinks between read and write, because no lock is held. Pessimistic (SELECT … FOR UPDATE) when conflicts are frequent and retries would waste work.', '#lostupdate'],
+    ['How does MVCC work, and why does Postgres need VACUUM?', 'Updates write new row versions stamped with transaction ids, and each statement\'s snapshot decides which versions it sees. Old versions stay in the table until VACUUM removes the ones no snapshot can see; long transactions prevent that and the table bloats.', '#mvcc'],
+    ['What does COMMIT guarantee, and how does crash recovery work?', 'COMMIT returns once the WAL up to the commit record is flushed to disk. Data pages are written later by checkpoints. After a crash, the WAL is replayed from the last checkpoint\'s redo point, and transactions without a commit record count as aborted.', '#wal'],
+    ['What can go wrong with read replicas?', 'Replication lag: a user writes, then reads stale data from a replica. An async failover can lose the last commits. Long queries on a replica can be cancelled by conflicts with WAL replay; hot_standby_feedback avoids that at the cost of bloat on the primary.', '#replication'],
+    ['How would you shard this table?', 'Pick a high-cardinality key that matches the main access path and spreads writes, keep related tables on the same key, plan resharding with consistent hashing or many small virtual shards, and use globally unique ids (UUIDv7, Snowflake-style) instead of per-database sequences.', '#sharding'],
+    ['B-tree or LSM tree?', 'B-trees give predictable reads and update pages in place with random writes. LSM trees turn writes into sequential appends and suit high ingest, but reads check several files and compaction costs I/O. Compare them by read, write and space amplification.', '#lsm'],
+    ['How do you paginate a large feed?', 'Keyset pagination on a unique, indexed ordering such as (created_at, id): every page is one index seek. OFFSET gets slower with depth and can skip or repeat rows when new ones arrive.', '#limit'],
+    ['How many database connections should a service open?', 'Fewer than you think: a database is fastest with roughly cores × 2 busy connections. Instances × pool size must stay under max_connections; with many instances, put PgBouncer in front.', '#app'],
+    ['What causes deadlocks, and how do you handle them?', 'Two transactions lock the same rows in different orders. Lock in one consistent order, keep transactions short, index foreign keys so updates lock fewer rows, and retry on deadlock errors (40P01).', '#deadlock'],
+    ['Why is SELECT count(*) slow on a big Postgres table?', 'With MVCC the answer depends on each transaction\'s snapshot, so Postgres must check row visibility; an index-only scan helps only on pages marked all-visible. For an approximate count use pg_class.reltuples, or keep a counter.', '#mvcc'],
+  ];
+  $('#qa-list').append(...QA.map(([q, a, link]) => el('details', null, el('summary', null, q), el('p', null, a), el('a', { href: link }, 'See it in action'))));
+});
+
+}
+</script>
+</body>
+</html>
